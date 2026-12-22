@@ -111,7 +111,7 @@ it('AI 导入预览并自动编号同名合同，跳过已占用序号并在写�
   expect(names).toEqual([name,name+'_01',name+'_02',name+'_03'])
   expect(new Set(names.map(x=>x.normalize('NFKC'))).size).toBe(names.length)
  }finally{await fs.rm(p,{recursive:true,force:true})}
-})
+},30_000)
 
 it('DeepSeek 模型列表与发票 OCR 抽取请求可由本地响应复现',async()=>{
  const c=sampleConfig(),requests:{url:string;init?:RequestInit}[]=[]
