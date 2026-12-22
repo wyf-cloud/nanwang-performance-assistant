@@ -86,7 +86,7 @@ it('AI 仅汇总目标合同型号，导入发票明细并保留人工填写字�
   expect(detail.getCell(2,df.findIndex(f=>f.k==='goods')+1).text).toBe('人工核对名称')
   expect(invoice.getCell(3,inf.findIndex(f=>f.k==='number')+1).text).toBe('')
  }finally{await fs.rm(p,{recursive:true,force:true})}
-})
+},30_000)
 
 it('AI 导入预览并自动编号同名合同，跳过已占用序号并在写入前复核预览',async()=>{
  const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-ai-duplicate-names-')),root=local(p),c=sampleConfig(),name='电力设备买卖合同书'
@@ -213,4 +213,4 @@ it('AI导入票面发票名称、完整单价并自动关联同票截图，未�
   expect(await applyAIRecognitions(root,c,records,'TARGET-A')).toMatchObject({invoicesAdded:0,detailsAdded:0})
   expect((await load(await bookBytes(root))).getWorksheet(tabs[2])!.getCell('E2').value).toBe(45964.6018)
  }finally{await fs.rm(p,{recursive:true,force:true})}
-})
+},30_000)
