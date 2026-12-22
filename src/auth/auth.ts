@@ -26,29 +26,41 @@ const loading=ref(true)
 const initialized=ref(false)
 const error=ref('')
 let unsubscribe: (()=>void)|undefined
+let profileGeneration=0
+let profileRequest:{userId:string,generation:number,promise:Promise<Profile|null>}|undefined
+let refreshTimer:ReturnType<typeof setInterval>|undefined
 
 const isActive=computed(()=>profile.value?.status==='active')
 const isAdmin=computed(()=>isActive.value&&profile.value?.role==='admin')
 
-async function loadProfile(nextUser=user.value){
+async function loadProfile(nextUser=user.value,preserveOnError=false){
  if(!nextUser){profile.value=null;return null}
+ const generation=profileGeneration
+ if(profileRequest?.userId===nextUser.id&&profileRequest.generation===generation)return profileRequest.promise
  const client=requireSupabase()
- const {data,error:profileError}=await client.from('profiles').select('*').eq('id',nextUser.id).single()
- if(profileError)throw profileError
- profile.value=data as Profile
- return profile.value
+ const promise=(async()=>{
+  const {data,error:profileError}=await client.from('profiles').select('*').eq('id',nextUser.id).single()
+  if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
+  if(profileError){
+   if(!preserveOnError)profile.value=null
+   throw profileError
+  }
+  profile.value=data as Profile
+  return profile.value
+ })()
+ profileRequest={userId:nextUser.id,generation,promise}
+ try{return await promise}finally{if(profileRequest?.promise===promise)profileRequest=undefined}
 }
 
 async function applySession(nextSession:Session|null){
+ const nextUser=nextSession?.user||null
+ const sameUser=user.value?.id===nextUser?.id
  session.value=nextSession
- user.value=nextSession?.user||null
- if(nextSession?.user){
-  await loadProfile(nextSession.user)
-  if(profile.value?.status==='active'){
-   void writeOperationLog('login',{method:'password'})
-   await requireSupabase().from('profiles').update({last_login_at:new Date().toISOString()}).eq('id',nextSession.user.id)
-  }
- }else profile.value=null
+ user.value=nextUser
+ if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;return null}
+ if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null}
+ if(sameUser&&profile.value)return profile.value
+ return loadProfile(nextUser)
 }
 
 async function initialize(){
@@ -58,17 +70,17 @@ async function initialize(){
  error.value=''
  if(!supabaseConfigured){loading.value=false;return}
  const client=requireSupabase()
+ const subscription=client.auth.onAuthStateChange((_event:string,nextSession:Session|null)=>{
+  queueMicrotask(()=>{void applySession(nextSession).catch(e=>{error.value=e.message||String(e)})})
+ })
+ unsubscribe=()=>subscription.data.subscription.unsubscribe()
  const {data,error:sessionError}=await client.auth.getSession()
  if(sessionError)error.value=sessionError.message
  try{await applySession(data.session)}catch(e:any){error.value=e.message||String(e)}
- const subscription=client.auth.onAuthStateChange((event: any,nextSession:Session|null)=>{
-  session.value=nextSession
-  user.value=nextSession?.user||null
-  if(!nextSession){profile.value=null;return}
-  void loadProfile(nextSession.user).catch(e=>{error.value=e.message||String(e)})
-  if(event==='SIGNED_OUT')profile.value=null
- })
- unsubscribe=()=>subscription.data.subscription.unsubscribe()
+ refreshTimer=setInterval(()=>{
+  const current=user.value
+  if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{error.value=e.message||String(e)})
+ },60_000)
  loading.value=false
 }
 
@@ -77,39 +89,21 @@ async function signIn(email:string,password:string){
  error.value=''
  const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
  if(signInError)throw signInError
- await applySession(data.session)
- return profile.value
-}
-
-async function signUp(input:{email:string,password:string,displayName:string,department?:string}){
- const client=requireSupabase()
- error.value=''
- const {data,error:signUpError}=await client.auth.signUp({
-  email:input.email.trim(),password:input.password,
-  options:{data:{display_name:input.displayName.trim(),department:input.department?.trim()||null},emailRedirectTo:window.location.origin}
- })
- if(signUpError)throw signUpError
- if(data.session)await applySession(data.session)
- return data
-}
-
-async function verifySignupOtp(email:string,token:string){
- const client=requireSupabase()
- const {data,error:verifyError}=await client.auth.verifyOtp({email:email.trim(),token:token.trim(),type:'signup'})
- if(verifyError)throw verifyError
- await applySession(data.session)
- return profile.value
-}
-
-async function resendSignup(email:string){
- const client=requireSupabase()
- const {error:resendError}=await client.auth.resend({type:'signup',email:email.trim(),options:{emailRedirectTo:window.location.origin}})
- if(resendError)throw resendError
+ const nextProfile=await applySession(data.session)
+ if(user.value?.id!==data.user.id)throw Error('登录状态已变化，请重新登录。')
+ if(nextProfile?.status==='active'){
+  void client.rpc('touch_last_login').then(({error:touchError})=>{if(touchError)console.warn('touch_last_login failed',touchError)})
+  void writeOperationLog('login',{method:'password'})
+ }
+ return nextProfile
 }
 
 async function resetPassword(email:string){
  const client=requireSupabase()
- const {error:resetError}=await client.auth.resetPasswordForEmail(email.trim(),{redirectTo:window.location.origin+'?reset=1'})
+ const redirect=new URL(window.location.href)
+ redirect.searchParams.set('reset','1')
+ redirect.hash=''
+ const {error:resetError}=await client.auth.resetPasswordForEmail(email.trim(),{redirectTo:redirect.toString()})
  if(resetError)throw resetError
 }
 
@@ -121,8 +115,9 @@ async function updatePassword(password:string){
 
 async function signOut(){
  if(!supabaseConfigured)return
- await requireSupabase().auth.signOut()
- session.value=null;user.value=null;profile.value=null
+ const {error:signOutError}=await requireSupabase().auth.signOut()
+ session.value=null;user.value=null;profile.value=null;profileGeneration++
+ if(signOutError)throw signOutError
 }
 
 async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}):Promise<T>{
@@ -141,23 +136,38 @@ export async function adminUserAction(userId:string,action:'approve'|'disable'|'
 }
 
 export async function writeOperationLog(action:string,metadata:Record<string,unknown>={},libraryName?:string,taskId?:string){
- if(!supabaseConfigured||!user.value)return
- try{
-  await requireSupabase().from('operation_logs').insert({action,library_name:libraryName||null,task_id:taskId||null,metadata})
- }catch{}
+ if(!supabaseConfigured||!user.value||profile.value?.status!=='active')return
+ const {error:logError}=await requireSupabase().from('operation_logs').insert({action,library_name:libraryName||null,task_id:taskId||null,metadata})
+ if(logError)console.warn('operation log failed',logError)
+}
+
+export async function writeTaskSummary(input:{libraryName:string,taskType:string,status:'completed'|'paused'|'attention',totalCount:number,successCount:number,failedCount:number,startedAt:string,finishedAt:string,errorSummary?:string}){
+ if(!supabaseConfigured||!user.value||profile.value?.status!=='active')return
+ const {error:summaryError}=await requireSupabase().from('task_summaries').insert({user_id:user.value.id,library_name:input.libraryName,task_type:input.taskType,status:input.status,total_count:input.totalCount,success_count:input.successCount,failed_count:input.failedCount,started_at:input.startedAt,finished_at:input.finishedAt,error_summary:input.errorSummary||null})
+ if(summaryError)console.warn('task summary write failed',summaryError)
 }
 
 export function useAuth(){
- return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,signUp,verifySignupOtp,resendSignup,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,writeOperationLog}
+ return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,writeOperationLog,writeTaskSummary}
 }
 
-export function disposeAuth(){unsubscribe?.();unsubscribe=undefined}
+export function disposeAuth(){
+ unsubscribe?.();unsubscribe=undefined
+ if(refreshTimer)clearInterval(refreshTimer)
+ refreshTimer=undefined
+ profileRequest=undefined
+ profileGeneration++
+ initialized.value=false
+ loading.value=true
+ session.value=null;user.value=null;profile.value=null
+}
 
 export function authErrorMessage(e:unknown){
  const message=e instanceof Error?e.message:String(e)
  if(/Invalid login credentials/i.test(message))return '邮箱或密码不正确。'
- if(/Email not confirmed/i.test(message))return '邮箱还没有完成验证，请先输入验证码。'
+ if(/Email not confirmed/i.test(message))return '邮箱还没有完成验证，请先完成邮箱验证。'
  if(/User already registered/i.test(message))return '这个邮箱已经注册，请直接登录或重置密码。'
- if(/rate limit/i.test(message))return '验证码发送过于频繁，请稍后再试。'
+ if(/rate limit/i.test(message))return '操作过于频繁，请稍后再试。'
+ if(/Admin permission required/i.test(message))return '当前账号没有管理员权限。'
  return message
 }

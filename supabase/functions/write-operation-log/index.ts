@@ -10,8 +10,10 @@ Deno.serve(async request=>{
   const client=adminClient()
   const {data:authData,error:authError}=await client.auth.getUser(token)
   if(authError||!authData.user)throw Error('Invalid session')
-  const body=await request.json() as {action?:string;libraryName?:string;taskId?:string;result?:string;metadata?:Record<string,unknown>}
-  const {error}=await client.from('operation_logs').insert({user_id:authData.user.id,action:body.action||'unknown',library_name:body.libraryName||null,task_id:body.taskId||null,result:body.result||null,metadata:body.metadata||{}})
+  const {data:profile}=await client.from('profiles').select('status').eq('id',authData.user.id).single()
+  if(profile?.status!=='active')throw Error('Active account required')
+  const body=await request.json() as {action?:unknown,libraryName?:unknown,taskId?:unknown,result?:unknown,metadata?:unknown}
+  const {error}=await client.from('operation_logs').insert({user_id:authData.user.id,action:typeof body.action==='string'?body.action:'unknown',library_name:typeof body.libraryName==='string'?body.libraryName:null,task_id:typeof body.taskId==='string'?body.taskId:null,result:typeof body.result==='string'?body.result:null,metadata:body.metadata&&typeof body.metadata==='object'?body.metadata:{}})
   if(error)throw error
   return json({ok:true})
  }catch(error){return json({error:error instanceof Error?error.message:String(error)},400)}

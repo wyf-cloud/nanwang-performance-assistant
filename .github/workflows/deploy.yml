@@ -11,8 +11,8 @@ permissions:
   id-token: write
 
 env:
-  VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
-  VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+  VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://rfgijeksrzgwlspyffiv.supabase.co' }}
+  VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_s5OIB9FXT2UrMoyEHGCpDQ_fZ5wHdxL' }}
 
 concurrency:
   group: pages

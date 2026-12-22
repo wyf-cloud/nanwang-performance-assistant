@@ -190,15 +190,20 @@ function start(){if(blocked.value||!binding.value||!jobs.value.length)return;voi
  await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
  paused.value=false;running.value=true;ownsProgress=false;progressStorageWarning.value='';progressRunFilter.value='';busy.value='重新核对文件指纹'
  progress.value=createProgress(todo,key,mode.value,crypto.randomUUID())
+ const runStartedAt=new Date(progress.value.startedAt).toISOString()
  await nextTick();document.querySelector('.draft-progress-panel')?.scrollIntoView({behavior:'smooth',block:'start'})
  try{
   await run(root.value!,plain(config.value),o,b,todo,()=>paused.value,e=>{events.value.unshift(e);current.value=e.contract+' / '+e.item+' · '+e.state;busy.value=current.value},library.value,verifyOnly,updateProgress,progress.value.runId)
   progress.value=finishProgress(progress.value);await persistProgress()
-  notice(verifyOnly?'本次核对完成，录入报告已导出':'本次队列处理完成，录入报告已导出');void auth.writeOperationLog('draft_run',{verifyOnly,runId:progress.value?.runId,jobCount:todo.length},library.value,progress.value?.runId)
+   const cloudSummary={libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:progress.value.status==='completed'?'completed' as const:'attention' as const,totalCount:todo.length,successCount:progress.value.jobs.filter(job=>job.status==='completed').length,failedCount:progress.value.jobs.filter(job=>job.status!=='completed').length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:progress.value.status==='completed'?undefined:'任务结束前仍有项目需要核对。'}
+   void auth.writeTaskSummary(cloudSummary)
+   notice(verifyOnly?'本次核对完成，录入报告已导出':'本次队列处理完成，录入报告已导出');void auth.writeOperationLog('draft_run',{verifyOnly,runId:progress.value?.runId,jobCount:todo.length},library.value,progress.value?.runId)
  }catch(e:any){
   ready.value=false
   if(progress.value&&['running','pausing'].includes(progress.value.status)){progress.value=applyProgress(progress.value,{outcome:e instanceof DraftPauseError?'paused':'attention',detail:e.message||String(e)});await persistProgress()}
-  throw e
+   const summaryProgress=progress.value
+   void auth.writeTaskSummary({libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:e instanceof DraftPauseError?'paused':'attention',totalCount:todo.length,successCount:summaryProgress?.jobs.filter(job=>job.status==='completed').length||0,failedCount:summaryProgress?.jobs.filter(job=>job.status!=='completed').length||todo.length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:e instanceof DraftPauseError?'任务已暂停，稍后可继续。':'任务中断，部分项目需要人工核对。'})
+   throw e
  }finally{running.value=false;await refresh()}
 
  })}

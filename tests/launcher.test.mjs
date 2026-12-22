@@ -110,7 +110,10 @@ describe('启动器控制流',()=>{
 })
 
 
-it('不会复用缺少热加载能力的诊断版本2服务',()=>{
- expect(source).toContain('$j.helperReload -ne $true')
+it('只通过不含浏览器页面数据的健康接口复用当前 Bridge',()=>{
+ expect(source).toContain('set "BRIDGE_URL=http://%HOST%:%BRIDGE_PORT%/health"')
+ expect(source).toContain('$j.ok -eq $true')
+ expect(source).toContain('$j.helperReload -eq $true')
  expect(source).toContain('[string]::IsNullOrWhiteSpace([string]$j.helperVersion)')
+ expect(source).toContain('StatusCode -eq 404')
 })

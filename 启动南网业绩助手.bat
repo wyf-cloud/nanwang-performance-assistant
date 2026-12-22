@@ -7,10 +7,10 @@ set "NW_UPGRADE_TRIED="
 set "HOST=127.0.0.1"
 set "PORT=5173"
 set "BRIDGE_PORT=5174"
-rem Add the deployed web origin here when using GitHub Pages.
-if not defined NW_ALLOWED_ORIGINS set "NW_ALLOWED_ORIGINS="
+rem The bridge permits only the local app origins unless NW_ALLOWED_ORIGINS is explicitly set.
+if not defined NW_ALLOWED_ORIGINS set "NW_ALLOWED_ORIGINS=https://wyf-cloud.github.io"
 set "APP_URL=http://%HOST%:%PORT%/"
-set "BRIDGE_URL=http://%HOST%:%BRIDGE_PORT%/api/browser/status"
+set "BRIDGE_URL=http://%HOST%:%BRIDGE_PORT%/health"
 
 where node.exe >nul 2>&1
 if errorlevel 1 (
@@ -44,8 +44,8 @@ if not "%INSTALL_RESULT%"=="0" goto :dependency_install_failed
 if not exist "%PROJECT_DIR%node_modules\vite\bin\vite.js" goto :dependency_install_failed
 :dependencies_ready
 
-rem Reuse the bridge only when its status endpoint returns the expected browser shape.
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri '%BRIDGE_URL%' -TimeoutSec 2 -ErrorAction Stop; $j = $r.Content | ConvertFrom-Json; if ($null -ne $j.opened -and $null -ne $j.pages) { if ($j.diagnosticVersion -ne 2 -or $j.helperReload -ne $true -or [string]::IsNullOrWhiteSpace([string]$j.helperVersion)) { exit 3 }; exit 0 }; exit 2 } catch { if ($_.Exception.Response) { exit 2 }; exit 1 }" >nul 2>&1
+rem Reuse the bridge only when its non-sensitive health endpoint reports the expected version.
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri '%BRIDGE_URL%' -TimeoutSec 2 -ErrorAction Stop; $j = $r.Content | ConvertFrom-Json; if ($j.ok -eq $true -and $j.diagnosticVersion -eq 2 -and $j.helperReload -eq $true -and -not [string]::IsNullOrWhiteSpace([string]$j.helperVersion)) { exit 0 }; exit 3 } catch { if ($_.Exception.Response) { if ([int]$_.Exception.Response.StatusCode -eq 404) { exit 3 }; exit 2 }; exit 1 }" >nul 2>&1
 set "BRIDGE_CHECK=%ERRORLEVEL%"
 if "%BRIDGE_CHECK%"=="0" goto :check_vite
 if "%BRIDGE_CHECK%"=="3" goto :old_bridge
@@ -55,7 +55,7 @@ if "%BRIDGE_CHECK%"=="2" goto :bridge_port_conflict
 echo Starting the local browser-control service on %BRIDGE_URL% ...
 start "Nanwang Performance Assistant - Browser Bridge" /min /D "%PROJECT_DIR%" cmd.exe /k "set NW_ALLOWED_ORIGINS=%NW_ALLOWED_ORIGINS%&& node.exe tools\browser-bridge.mjs"
 
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$deadline = (Get-Date).AddSeconds(60); do { try { $r = Invoke-WebRequest -UseBasicParsing -Uri '%BRIDGE_URL%' -TimeoutSec 2 -ErrorAction Stop; $j = $r.Content | ConvertFrom-Json; if ($null -ne $j.opened -and $null -ne $j.pages) { if ($j.diagnosticVersion -ne 2 -or $j.helperReload -ne $true -or [string]::IsNullOrWhiteSpace([string]$j.helperVersion)) { exit 3 }; exit 0 }; exit 2 } catch { if ($_.Exception.Response) { exit 2 } }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline); exit 1" >nul 2>&1
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$deadline = (Get-Date).AddSeconds(60); do { try { $r = Invoke-WebRequest -UseBasicParsing -Uri '%BRIDGE_URL%' -TimeoutSec 2 -ErrorAction Stop; $j = $r.Content | ConvertFrom-Json; if ($j.ok -eq $true -and $j.diagnosticVersion -eq 2 -and $j.helperReload -eq $true -and -not [string]::IsNullOrWhiteSpace([string]$j.helperVersion)) { exit 0 }; exit 3 } catch { if ($_.Exception.Response) { if ([int]$_.Exception.Response.StatusCode -eq 404) { exit 3 }; exit 2 } }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $deadline); exit 1" >nul 2>&1
 set "BRIDGE_CHECK=%ERRORLEVEL%"
 if "%BRIDGE_CHECK%"=="0" goto :check_vite
 if "%BRIDGE_CHECK%"=="3" goto :old_bridge

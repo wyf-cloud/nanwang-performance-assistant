@@ -1,3 +1,5 @@
+import {requireSupabase} from './supabase'
+
 const bridgeUrl='http://127.0.0.1:5174'
 
 export interface BrowserPage {
@@ -18,8 +20,14 @@ export interface BrowserStatus {
 }
 
 async function request<T>(path:string,init?:RequestInit):Promise<T>{
+ const {data,error:sessionError}=await requireSupabase().auth.getSession()
+ if(sessionError)throw sessionError
+ const token=data.session?.access_token
+ if(!token)throw Error('请先登录平台，再连接南网浏览器。')
+ const headers=new Headers(init?.headers)
+ headers.set('authorization',`Bearer ${token}`)
  let response:Response
- try{response=await fetch(bridgeUrl+path,{...init,cache:'no-store'})}
+ try{response=await fetch(bridgeUrl+path,{...init,headers,cache:'no-store'})}
  catch{throw Error('本机浏览器服务未启动。请关闭后重新运行“启动南网业绩助手.bat”。')}
  let result:any
  try{result=await response.json()}catch{throw Error('本机浏览器服务返回了无效响应，请重新启动助手。')}

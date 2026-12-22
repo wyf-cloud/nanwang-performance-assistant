@@ -1,22 +1,18 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
 import {ElMessage} from 'element-plus'
-import {CheckCircle2,KeyRound,Mail,ShieldCheck,UserPlus} from 'lucide-vue-next'
+import {KeyRound,Mail,ShieldCheck} from 'lucide-vue-next'
 import {authErrorMessage,useAuth} from './auth/auth'
 import {supabaseConfigured} from './supabase'
 
 const props=defineProps<{recovery?:boolean}>()
 const auth=useAuth()
-const mode=ref<'login'|'register'|'verify'|'forgot'|'reset'>(props.recovery?'reset':'login')
+const mode=ref<'login'|'forgot'|'reset'>(props.recovery?'reset':'login')
 const email=ref('')
 const password=ref('')
-const displayName=ref('')
-const department=ref('')
-const token=ref('')
 const busy=ref(false)
 const localError=ref('')
-const sent=ref(false)
-const title=computed(()=>({login:'登录南网业绩助手',register:'注册平台账号',verify:'验证注册邮箱',forgot:'找回登录密码',reset:'设置新密码'}[mode.value]))
+const title=computed(()=>({login:'登录南网业绩助手',forgot:'找回登录密码',reset:'设置新密码'}[mode.value]))
 const resetPasswordValue=ref('')
 
 function fail(error:unknown){localError.value=authErrorMessage(error);ElMessage.error(localError.value)}
@@ -27,28 +23,9 @@ async function submitLogin(){
  try{await auth.signIn(email.value,password.value);ElMessage.success('登录成功')}
  catch(error){fail(error)}finally{busy.value=false}
 }
-async function submitRegister(){
- clearError();busy.value=true
- try{
-  await auth.signUp({email:email.value,password:password.value,displayName:displayName.value,department:department.value})
-  sent.value=true;mode.value='verify';ElMessage.success('验证码已发送，请检查邮箱')
- }catch(error){fail(error)}finally{busy.value=false}
-}
-async function submitVerify(){
- clearError();busy.value=true
- try{
-  await auth.verifySignupOtp(email.value,token.value)
-  sent.value=false;ElMessage.success('邮箱验证成功，请等待管理员启用账号')
- }catch(error){fail(error)}finally{busy.value=false}
-}
-async function resend(){
- clearError();busy.value=true
- try{await auth.resendSignup(email.value);sent.value=true;ElMessage.success('验证码已重新发送')}
- catch(error){fail(error)}finally{busy.value=false}
-}
 async function submitReset(){
  clearError();busy.value=true
- try{await auth.updatePassword(resetPasswordValue.value);ElMessage.success('密码已更新，请重新进入平台');window.location.assign(window.location.origin)}
+ try{await auth.updatePassword(resetPasswordValue.value);ElMessage.success('密码已更新，请重新进入平台');window.location.assign(window.location.pathname)}
  catch(error){fail(error)}finally{busy.value=false}
 }
 async function submitForgot(){
@@ -56,7 +33,7 @@ async function submitForgot(){
  try{await auth.resetPassword(email.value);ElMessage.success('密码重置邮件已发送，请检查邮箱')}
  catch(error){fail(error)}finally{busy.value=false}
 }
-function switchMode(next:typeof mode.value){mode.value=next;clearError();password.value='';token.value=''}
+function switchMode(next:typeof mode.value){mode.value=next;clearError();password.value=''}
 </script>
 
 <template>
@@ -66,35 +43,18 @@ function switchMode(next:typeof mode.value){mode.value=next;clearError();passwor
       <p class="auth-kicker">南网业绩助手</p>
       <h1>{{title}}</h1>
       <p v-if="!supabaseConfigured" class="auth-warning">系统尚未配置 Supabase，请先填写本地 `.env.local` 或部署环境变量。</p>
-      <p v-else-if="mode==='verify'" class="auth-help">验证码已经发送到 {{email}}，输入邮件中的验证码完成注册。</p>
-      <p v-else-if="mode==='register'" class="auth-help">注册后需要邮箱验证，并等待管理员启用账号。</p>
       <p v-else-if="mode==='forgot'" class="auth-help">输入注册邮箱，系统会发送密码重置邮件。</p>
       <p v-else-if="mode==='reset'" class="auth-help">设置新的登录密码，保存后重新进入平台。</p>
       <p v-else class="auth-help">登录后才能进入资料工作台和南网浏览器自动化功能。</p>
 
       <form v-if="mode==='login'" @submit.prevent="submitLogin" class="auth-form">
         <label>邮箱<input v-model.trim="email" type="email" autocomplete="email" required placeholder="name@example.com"/></label>
-        <label>密码<input v-model="password" type="password" autocomplete="current-password" required minlength="6" placeholder="请输入密码"/></label>
+        <label>密码<input v-model="password" type="password" autocomplete="current-password" required minlength="8" placeholder="请输入密码"/></label>
         <button class="auth-primary" :disabled="busy||!supabaseConfigured"><KeyRound :size="17"/>{{busy?'登录中…':'登录'}}</button>
       </form>
 
-      <form v-else-if="mode==='register'" @submit.prevent="submitRegister" class="auth-form">
-        <label>姓名<input v-model.trim="displayName" required maxlength="50" placeholder="请输入姓名"/></label>
-        <label>部门或岗位<input v-model.trim="department" maxlength="80" placeholder="可选"/></label>
-        <label>邮箱<input v-model.trim="email" type="email" autocomplete="email" required placeholder="name@example.com"/></label>
-        <label>密码<input v-model="password" type="password" autocomplete="new-password" required minlength="6" placeholder="至少 6 位"/></label>
-        <button class="auth-primary" :disabled="busy||!supabaseConfigured"><UserPlus :size="17"/>{{busy?'发送中…':'注册并发送验证码'}}</button>
-      </form>
-
-      <form v-else-if="mode==='verify'" @submit.prevent="submitVerify" class="auth-form">
-        <label>注册邮箱<input v-model.trim="email" type="email" required/></label>
-        <label>邮箱验证码<input v-model.trim="token" inputmode="numeric" autocomplete="one-time-code" required minlength="6" maxlength="8" placeholder="请输入验证码"/></label>
-        <button class="auth-primary" :disabled="busy||!supabaseConfigured"><CheckCircle2 :size="17"/>{{busy?'验证中…':'验证邮箱'}}</button>
-        <button type="button" class="auth-secondary" :disabled="busy" @click="resend"><Mail :size="17"/>重新发送验证码</button>
-      </form>
-
       <form v-else-if="mode==='reset'" @submit.prevent="submitReset" class="auth-form">
-        <label>新密码<input v-model="resetPasswordValue" type="password" autocomplete="new-password" required minlength="6" placeholder="至少 6 位"/></label>
+        <label>新密码<input v-model="resetPasswordValue" type="password" autocomplete="new-password" required minlength="8" placeholder="至少 8 位"/></label>
         <button class="auth-primary" :disabled="busy||!supabaseConfigured"><KeyRound :size="17"/>{{busy?'保存中…':'保存新密码'}}</button>
       </form>
 
@@ -105,10 +65,8 @@ function switchMode(next:typeof mode.value){mode.value=next;clearError();passwor
 
       <p v-if="localError" class="auth-error">{{localError}}</p>
       <div class="auth-links">
-        <button v-if="mode!=='login'&&mode!=='reset'" type="button" @click="switchMode('login')">返回登录</button>
-        <button v-if="mode==='login'" type="button" @click="switchMode('register')">注册新账号</button>
+        <button v-if="mode==='forgot'" type="button" @click="switchMode('login')">返回登录</button>
         <button v-if="mode==='login'" type="button" @click="switchMode('forgot')">忘记密码</button>
-        <button v-if="mode==='register'" type="button" @click="switchMode('verify')">已有验证码</button>
       </div>
     </section>
   </main>

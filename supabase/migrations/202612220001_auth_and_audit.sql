@@ -62,6 +62,7 @@ create or replace function public.set_updated_at() returns trigger
 language plpgsql security invoker set search_path=public as $$
 begin new.updated_at=now(); return new; end;
 $$;
+drop trigger if exists profiles_updated_at on public.profiles;
 create trigger profiles_updated_at before update on public.profiles for each row execute function public.set_updated_at();
 
 create or replace function public.handle_new_user() returns trigger
@@ -72,6 +73,7 @@ begin
   return new;
 end;
 $$;
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users for each row execute function public.handle_new_user();
 
 create or replace function public.is_admin() returns boolean
@@ -79,17 +81,38 @@ language sql stable security definer set search_path=public as $$
   select exists(select 1 from public.profiles where id=auth.uid() and role='admin' and status='active');
 $$;
 
+create or replace function public.touch_last_login() returns void
+language sql security definer set search_path=public as $$
+  update public.profiles set last_login_at=now() where id=auth.uid() and status='active';
+$$;
+
 alter table public.profiles enable row level security;
 alter table public.approval_logs enable row level security;
 alter table public.operation_logs enable row level security;
 alter table public.task_summaries enable row level security;
 
-create policy profiles_self_read on public.profiles for select to authenticated using (id=auth.uid() or public.is_admin());
-create policy approval_logs_admin_read on public.approval_logs for select to authenticated using (public.is_admin());
-create policy operation_logs_self_insert on public.operation_logs for insert to authenticated with check (user_id=auth.uid());
-create policy operation_logs_self_read on public.operation_logs for select to authenticated using (user_id=auth.uid() or public.is_admin());
-create policy task_self_insert on public.task_summaries for insert to authenticated with check (user_id=auth.uid());
-create policy task_self_read on public.task_summaries for select to authenticated using (user_id=auth.uid() or public.is_admin());
+create policy profiles_self_read on public.profiles for select to authenticated
+  using (id=auth.uid() or public.is_admin());
+create policy approval_logs_admin_read on public.approval_logs for select to authenticated
+  using (public.is_admin());
+create policy operation_logs_active_insert on public.operation_logs for insert to authenticated
+  with check (user_id=auth.uid() and exists(select 1 from public.profiles p where p.id=auth.uid() and p.status='active'));
+create policy operation_logs_self_read on public.operation_logs for select to authenticated
+  using (user_id=auth.uid() or public.is_admin());
+create policy task_active_insert on public.task_summaries for insert to authenticated
+  with check (user_id=auth.uid() and exists(select 1 from public.profiles p where p.id=auth.uid() and p.status='active'));
+create policy task_self_read on public.task_summaries for select to authenticated
+  using (user_id=auth.uid() or public.is_admin());
 
--- First administrator bootstrap. Replace the email after creating it in Supabase Auth.
--- update public.profiles set role='admin',status='active',approved_at=now() where email='admin@example.com';
+revoke all on table public.profiles, public.approval_logs, public.operation_logs, public.task_summaries from anon;
+revoke all on table public.profiles, public.approval_logs, public.operation_logs, public.task_summaries from authenticated;
+grant select on table public.profiles to authenticated;
+grant select on table public.approval_logs to authenticated;
+grant select,insert on table public.operation_logs to authenticated;
+grant select,insert on table public.task_summaries to authenticated;
+grant execute on function public.touch_last_login() to authenticated;
+revoke all on function public.is_admin() from public;
+grant execute on function public.is_admin() to authenticated;
+
+-- 首个管理员由 Supabase Dashboard > Authentication > Users 创建后执行以下语句。
+-- update public.profiles set role='admin', status='active', approved_at=now() where email='admin@example.com';

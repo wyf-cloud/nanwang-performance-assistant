@@ -5,6 +5,7 @@ import path from 'node:path'
 import {mkdir} from 'node:fs/promises'
 import {createReloadablePlatformMessenger} from './platform-messenger.mjs'
 import {chromium} from 'playwright'
+import {createBridgeAuthorizer,readLocalSupabaseConfig} from './bridge-auth.mjs'
 
 const host='127.0.0.1'
 const port=Number(process.env.NW_BRIDGE_PORT||5174)
@@ -14,10 +15,12 @@ const allowedOrigins=new Set([
  'http://127.0.0.1:5173','http://localhost:5173',
  'http://127.0.0.1:4173','http://localhost:4173',
  'http://127.0.0.1:5174','http://localhost:5174',
+ 'https://wyf-cloud.github.io',
  ...configuredOrigins
 ])
 const profileRoot=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local')
 const profileDir=path.join(profileRoot,'NanwangPerformanceAssistant','chrome-profile')
+const bridgeAuth=createBridgeAuthorizer(readLocalSupabaseConfig())
 let context
 let currentPage
 let sequence=0
@@ -83,18 +86,30 @@ const server=http.createServer(async(req,res)=>{
  if(origin&&!localOrigin){sendJson(res,403,{error:'本机控制服务仅接受助手网页发起的请求'});return}
  if(req.method==='OPTIONS'){
   if(!localOrigin){res.writeHead(403);res.end();return}
-  res.writeHead(204,{'access-control-allow-origin':localOrigin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type','access-control-max-age':'600','vary':'Origin'});res.end();return
+  res.writeHead(204,{'access-control-allow-origin':localOrigin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type, authorization','access-control-max-age':'600','vary':'Origin'});res.end();return
  }
  const url=new URL(req.url||'/',`http://${host}:${port}`)
+ if(req.method==='GET'&&url.pathname==='/health'){
+  try{await platform.refresh();sendJson(res,200,{ok:true,diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion},localOrigin)}
+  catch(error){sendJson(res,503,{ok:false,error:'本机浏览器服务尚未就绪'},localOrigin)}
+  return
+ }
+ const route=url.pathname
+ const isStatus=req.method==='GET'&&route==='/api/browser/status'
+ const isPages=req.method==='GET'&&route==='/api/browser/pages'
+ const isOpen=req.method==='POST'&&route==='/api/browser/open'
+ const isClose=req.method==='POST'&&route==='/api/browser/close'
+ const isMessage=req.method==='POST'&&route==='/api/platform/message'
+ if(!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
+ if(req.method==='POST'&&!localOrigin){sendJson(res,403,{error:'请从本机助手网页执行操作'},localOrigin);return}
  try{
-  if(req.method==='GET'&&url.pathname==='/api/browser/status'){sendJson(res,200,await status(),localOrigin);return}
-  if(req.method==='GET'&&url.pathname==='/api/browser/pages'){sendJson(res,200,{pages:(await status()).pages},localOrigin);return}
-  if(req.method==='POST'&&!localOrigin){sendJson(res,403,{error:'请从本机助手网页执行操作'});return}
-  if(req.method==='POST'&&url.pathname==='/api/browser/open'){sendJson(res,200,await openBrowser(),localOrigin);return}
-  if(req.method==='POST'&&url.pathname==='/api/browser/close'){sendJson(res,200,await closeBrowser(),localOrigin);return}
-  if(req.method==='POST'&&url.pathname==='/api/platform/message'){sendJson(res,200,await message(await readBody(req)),localOrigin);return}
-  sendJson(res,404,{error:'未知的本机助手接口'},localOrigin)
- }catch(error){sendJson(res,500,{error:error?.message||String(error)},localOrigin)}
+  await bridgeAuth(req.headers.authorization)
+  if(isStatus){sendJson(res,200,await status(),localOrigin);return}
+  if(isPages){sendJson(res,200,{pages:(await status()).pages},localOrigin);return}
+  if(isOpen){sendJson(res,200,await openBrowser(),localOrigin);return}
+  if(isClose){sendJson(res,200,await closeBrowser(),localOrigin);return}
+  if(isMessage){sendJson(res,200,await message(await readBody(req)),localOrigin);return}
+ }catch(error){sendJson(res,Number(error?.status)||500,{error:error?.message||String(error)},localOrigin)}
 })
 server.listen(port,host,()=>console.log(`南网本机浏览器服务已启动 http://${host}:${port}`))
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await closeBrowser();server.close(()=>process.exit(0))})

@@ -1,6 +1,10 @@
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {legacyHelper,hasCurrentBridgeCapabilities,needsBridgeUpgrade,updateBridge,getBrowserStatus,openDedicatedBrowser,sendPlatformMessage} from '../src/browser-client'
 
+vi.mock('../src/supabase',()=>({
+ requireSupabase:()=>({auth:{getSession:async()=>({data:{session:{access_token:'fixture-access-token'}},error:null})}})
+}))
+
 afterEach(()=>vi.unstubAllGlobals())
 
 describe('本机浏览器通信',()=>{
@@ -12,6 +16,7 @@ describe('本机浏览器通信',()=>{
   expect((await getBrowserStatus()).opened).toBe(false)
   expect((await openDedicatedBrowser()).currentPageId).toBe('page-1')
   expect(fetchMock.mock.calls[1][1]).toMatchObject({method:'POST'})
+  expect(new Headers(fetchMock.mock.calls[0][1].headers).get('authorization')).toBe('Bearer fixture-access-token')
  })
  it('将附件转换为带文件名和媒体类型的 Base64 消息',async()=>{
   const fetchMock=vi.fn()
@@ -21,6 +26,7 @@ describe('本机浏览器通信',()=>{
   const file=new File([Uint8Array.from([0,1,2,253,254,255])],'proof.bin',{type:'application/octet-stream',lastModified:123})
   await sendPlatformMessage('page-1','contract',{files:{合同附件:[file]}},{id:'app-1',code:'CAT-1'})
   expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:5174/api/browser/status')
+  expect(new Headers(fetchMock.mock.calls[1][1].headers).get('authorization')).toBe('Bearer fixture-access-token')
   expect(fetchMock).toHaveBeenCalledTimes(2)
   const body=JSON.parse(fetchMock.mock.calls[1][1].body as string)
   expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:5174/api/platform/message')
