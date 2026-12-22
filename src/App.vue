@@ -80,12 +80,24 @@ async function useRoot(h:Root,selection?:Awaited<ReturnType<typeof selectLibrary
 }
 function unbindPage(){binding.value=undefined;jobs.value=[];selected.value=''}
 let pollId=0
+let browserPoll:number|undefined
+function setBrowserUnavailable(e:unknown){
+ browserError.value=e instanceof Error?e.message:String(e)
+ if(browserPoll!==undefined){window.clearInterval(browserPoll);browserPoll=undefined}
+ if(!running.value)unbindPage()
+}
+function startBrowserPolling(){
+ if(disposed||browserPoll!==undefined)return
+ browserPoll=window.setInterval(()=>{if(!busy.value)void refreshBrowser().catch(setBrowserUnavailable)},3000)
+}
 async function refreshBrowser(){
  if(disposed)return
-
- const id=++pollId,previous=browserState.value,next=await getBrowserStatus()
+ const id=++pollId,previous=browserState.value
+ let next:BrowserStatus
+ try{next=await getBrowserStatus()}catch(e){setBrowserUnavailable(e);throw e}
  if(id!==pollId)return
  browserState.value=next;browserError.value=''
+ startBrowserPolling()
  const pages=platformPages.value,ids=pages.map(p=>p.id)
  if(!running.value&&binding.value&&(previous.helperVersion!==next.helperVersion||previous.diagnosticVersion!==next.diagnosticVersion||!ids.includes(binding.value.pageId)))unbindPage()
  if(!ids.includes(selectedPageId.value)){
@@ -111,7 +123,6 @@ async function launchPlatformBrowser(){
  selectedPageId.value=platformPages.value.find(p=>p.current)?.id||platformPages.value[0]?.id||''
  notice('南网专用浏览器已打开。请手动登录并进入合同业绩列表。')
 }
-let browserPoll:number|undefined
 async function startLocalApp(){
  if(appStarted.value||appStarting.value||!authIsActive.value)return
  appStarting.value=true
@@ -119,15 +130,15 @@ async function startLocalApp(){
   appStarted.value=true
   if(authIsAdmin.value)legacyImportAvailable.value=(await db.settings.count())===0&&(await db.events.count())===0&&((await legacyDb.settings.count())>0||(await legacyDb.events.count())>0)
   if(disposed)return
-  void refreshBrowser().catch((e:any)=>{browserError.value=e.message||String(e)})
-  browserPoll=window.setInterval(()=>{if(!busy.value)void refreshBrowser().catch((e:Error)=>{browserError.value=e.message;if(!running.value)unbindPage()})},3000)
+  void refreshBrowser().catch(setBrowserUnavailable)
   await act('正在检查上次资料库',async()=>{
    const recent=await recentLibrary()
    record.value=recent.name
    if(recent.root)await useRoot(recent.root)
    if(recent.warning)restoreWarning.value=recent.warning
   })
- }finally{appStarting.value=false}
+ }catch(e:any){if(!disposed)error.value=e.message||String(e)}
+ finally{appStarting.value=false}
 }
 function importOldLocalData(){void act('正在导入登录前本机记录',async()=>{
  if(!authIsAdmin.value)throw Error('需要管理员权限')
@@ -242,7 +253,6 @@ const steps=['整理合同与发票','整表预检','保存草稿']
 function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='';error.value='';window.scrollTo(0,0)}}
 </script>
 <template>
-<template>
 <div class="shell">
 <aside><div class="brand"><span class="mark"><Layers3 :size="25"/></span><span>南网业绩助手<small>供应商申报工作台</small></span></div>
 <nav><button v-for="(n,i) in nav" :class="{active:page===i}" @click="goto(i)"><component :is="n.icon"/><span>{{n.name}}</span><b v-if="i===1&&stats[0]">{{stats[0]}}</b></button></nav>
@@ -283,6 +293,5 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <template v-if="page===3"><div class="row"><button @click="refresh"><RefreshCw/>刷新</button><button :disabled="!root||!events.length" @click="act('导出中',async()=>{await eventReport(root!,plain(events).reverse());notice('已导出最近操作流水')})">导出流水</button><button @click="act('清理中',async()=>{await confirm('清除本资料库的本机预检历史和草稿流水？保留资料库文件、续录与防重标记。');await db.events.filter(e=>e.library===library).delete();await db.settings.delete('audits:'+library);await clearSavedProgress();clear();await refresh()})" :disabled="!!busy">清空记录</button></div><h3>预检历史 <span>最近 100 次</span></h3><section class="items"><article v-for="h in history"><b :class="h.pass?'good':'red'">{{h.pass?'已通过':'未通过'}}</b>　{{h.file}}<p>{{h.time}} · 错误 {{h.counts[0]}} · 待核实 {{h.counts[1]}} · 警告 {{h.counts[2]}}</p><small>{{h.id}}</small></article><p v-if="!history.length" class="muted">还没有预检记录</p></section><h3>草稿流水</h3><div v-if="progressRunFilter" class="row"><p>正在显示所选录入任务的完整流水</p><button @click="progressRunFilter='';refresh()">查看最近全部流水</button></div><section class="items"><article v-for="e in events"><b>{{e.contract}} · {{e.item}}　{{e.state}}</b><p>{{e.time}} {{e.detail}}</p></article><p class="muted" v-if="!events.length">还没有保存草稿</p></section></template>
 </div></main></div>
 <AdminPanel v-if="adminOpen&&authIsAdmin" @close="adminOpen=false"/>
-</template>
 </template>
 

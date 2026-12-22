@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
+import {computed,onMounted,onBeforeUnmount,onErrorCaptured,ref} from 'vue'
 import {ShieldCheck} from 'lucide-vue-next'
 import {disposeAuth,useAuth} from './auth/auth'
 import App from './App.vue'
@@ -7,8 +7,14 @@ import AuthPage from './AuthPage.vue'
 const auth=useAuth()
 const {user,profile,loading,isActive,error}=auth
 const recovery=ref(window.location.hash.includes('type=recovery')||new URLSearchParams(window.location.search).get('reset')==='1')
+const appError=ref('')
 const accountKey=computed(()=>isActive.value?user.value?.id:null)
 function checkRecovery(){if(window.location.hash.includes('type=recovery'))recovery.value=true}
+function reload(){window.location.reload()}
+onErrorCaptured((cause)=>{
+ appError.value=cause instanceof Error?cause.message:String(cause)
+ return false
+})
 onMounted(()=>{window.addEventListener('hashchange',checkRecovery);void auth.initialize()})
 onBeforeUnmount(()=>{window.removeEventListener('hashchange',checkRecovery);disposeAuth()})
 </script>
@@ -24,5 +30,15 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',checkRecovery);disp
    <button class="primary" @click="auth.signOut()">退出登录</button>
   </div>
  </section>
- <App v-else-if="accountKey" :key="accountKey"/>
+ <div v-else-if="accountKey">
+  <section v-if="appError" class="account-state" role="alert">
+   <div class="account-state-card"><ShieldCheck :size="34"/>
+    <h1>工作台加载遇到问题</h1>
+    <p>登录状态正常，但工作台初始化失败。请刷新页面后重试。</p>
+    <small class="account-startup-error">{{appError}}</small>
+    <button class="primary" @click="reload">刷新页面</button>
+   </div>
+  </section>
+  <App v-else :key="accountKey"/>
+ </div>
 </template>

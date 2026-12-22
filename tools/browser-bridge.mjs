@@ -86,7 +86,9 @@ const server=http.createServer(async(req,res)=>{
  if(origin&&!localOrigin){sendJson(res,403,{error:'本机控制服务仅接受助手网页发起的请求'});return}
  if(req.method==='OPTIONS'){
   if(!localOrigin){res.writeHead(403);res.end();return}
-  res.writeHead(204,{'access-control-allow-origin':localOrigin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type, authorization','access-control-max-age':'600','vary':'Origin'});res.end();return
+  const headers={'access-control-allow-origin':localOrigin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type, authorization','access-control-max-age':'600','vary':'Origin'}
+  if(req.headers['access-control-request-private-network']==='true')headers['access-control-allow-private-network']='true'
+  res.writeHead(204,headers);res.end();return
  }
  const url=new URL(req.url||'/',`http://${host}:${port}`)
  if(req.method==='GET'&&url.pathname==='/health'){
