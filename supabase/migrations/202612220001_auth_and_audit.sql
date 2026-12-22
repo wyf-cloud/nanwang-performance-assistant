@@ -11,7 +11,7 @@ create table public.profiles (
   phone text,
   status public.profile_status not null default 'pending',
   role public.profile_role not null default 'user',
-  approved_by uuid references public.profiles(id),
+  approved_by uuid references public.profiles(id) on delete set null,
   approved_at timestamptz,
   last_login_at timestamptz,
   created_at timestamptz not null default now(),

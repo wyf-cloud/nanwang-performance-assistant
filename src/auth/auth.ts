@@ -135,6 +135,7 @@ async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}
 
 export interface AdminUser extends Profile{email_confirmed_at:string|null}
 export async function adminListUsers(){return invokeAdmin<{users:AdminUser[]}>('admin-users').then(x=>x.users)}
+export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
 export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'delete',role?:ProfileRole){
  return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role}).then(x=>x.user)
 }
@@ -147,7 +148,7 @@ export async function writeOperationLog(action:string,metadata:Record<string,unk
 }
 
 export function useAuth(){
- return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,signUp,verifySignupOtp,resendSignup,resetPassword,updatePassword,signOut,adminListUsers,adminUserAction,writeOperationLog}
+ return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,signUp,verifySignupOtp,resendSignup,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,writeOperationLog}
 }
 
 export function disposeAuth(){unsubscribe?.();unsubscribe=undefined}

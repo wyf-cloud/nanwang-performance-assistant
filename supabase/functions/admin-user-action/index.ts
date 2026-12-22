@@ -10,14 +10,9 @@ Deno.serve(async request=>{
   const body=await request.json() as {userId?:string,action?:Action,role?:'user'|'reviewer'|'admin',reason?:string}
   if(!body.userId||!body.action)throw Error('userId and action are required')
   if(body.userId===operator.id&&['disable','reject','delete'].includes(body.action))throw Error('管理员不能停用自己的账号')
-  if(body.action==='delete'){
-   const {error}=await client.auth.admin.deleteUser(body.userId)
-   if(error)throw error
-   await client.from('approval_logs').insert({user_id:body.userId,operator_id:operator.id,action:'delete',reason:body.reason||null})
-   return json({user:null})
-  }
   const patch:Record<string,unknown>={updated_at:new Date().toISOString()}
-  if(body.action==='approve'){
+  if(body.action==='delete')patch.status='deleted'
+  else if(body.action==='approve'){
    patch.status='active';patch.approved_by=operator.id;patch.approved_at=new Date().toISOString()
   }else if(body.action==='disable')patch.status='disabled'
   else if(body.action==='reject')patch.status='rejected'
