@@ -40,7 +40,7 @@ const issues=computed(()=>out.value?.issues.filter(x=>(!level.value||x.level===l
 function notice(s:string){tip.value=s;tipKind.value='success';error.value='';ElMessage.success(s)}
 function warnNotice(s:string){tip.value=s;tipKind.value='warning';error.value='';ElMessage.warning(s)}
 async function confirm(s:string){await ElMessageBox.confirm(s,'请核对',{confirmButtonText:'确认',cancelButtonText:'取消',closeOnClickModal:false})}
-function clear(){tipKind.value='success';out.value=undefined;current.value='';selected.value='';mode.value='录入所有合同';limit.value=100;binding.value=undefined;jobs.value=[];reviewNotes.value={};level.value=filter.value=sheet.value='';tip.value='';error.value='';ready.value=false}
+function clear(){tipKind.value='success';out.value=undefined;current.value='';selected.value='';mode.value='录入所有合同';limit.value=100;binding.value=undefined;jobs.value=[];reviewNotes.value={};level.value=filter.value=sheet.value='';tip.value='';error.value='';ready.value=false;progress.value=undefined;progressRunFilter.value='';progressStorageWarning.value='';ownsProgress=false}
 async function act(label:string,fn:()=>Promise<void>){if(busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!isCancelled(e)){error.value=e.message||String(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
 async function refresh(){
  history.value=await db.read('audits:'+library.value)||[]
