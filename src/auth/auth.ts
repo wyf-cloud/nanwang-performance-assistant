@@ -84,21 +84,21 @@ function initialize():Promise<void>{
     if(signedOutLocally&&nextSession)return
     queueMicrotask(()=>{
      if(generation!==lifecycle||revision!==sessionRevision)return
-     void applySession(nextSession).catch(e=>{if(generation===lifecycle)error.value=e.message||String(e)})
+     void applySession(nextSession).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
     })
    })
    unsubscribe=()=>subscription.data.subscription.unsubscribe()
    const revision=sessionRevision
    const {data,error:sessionError}=await client.auth.getSession()
    if(generation!==lifecycle)return
-   if(sessionError)error.value=sessionError.message
+   if(sessionError)error.value=userErrorMessage(sessionError)
    if(revision===sessionRevision)await applySession(data.session)
    if(generation!==lifecycle)return
    refreshTimer=setInterval(()=>{
     const current=user.value
-    if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=e.message||String(e)})
+    if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
    },60_000)
-  }catch(e:any){if(generation===lifecycle)error.value=e.message||String(e)}
+  }catch(e:any){if(generation===lifecycle)error.value=userErrorMessage(e)}
   finally{if(generation===lifecycle)loading.value=false}
  })()
  return initializeRequest
@@ -145,13 +145,21 @@ async function signOut(){
  session.value=null;user.value=null;profile.value=null
  if(!supabaseConfigured)return
  const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
- if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw signOutError}
+ if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw Error(userErrorMessage(signOutError))}
+}
+
+async function functionErrorDetail(error:unknown):Promise<unknown>{
+ const context=(error as {context?:unknown})?.context
+ if(context instanceof Response){
+  try{const payload=await context.clone().json();if(payload&&typeof payload==='object'&&'error' in payload)return (payload as {error:unknown}).error;if(payload&&typeof payload==='object'&&'message' in payload)return (payload as {message:unknown}).message}catch{}
+ }
+ return error
 }
 
 async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}):Promise<T>{
  const client=requireSupabase()
  const {data,error:invokeError}=await client.functions.invoke(functionName,{body})
- if(invokeError)throw invokeError
+ if(invokeError)throw await functionErrorDetail(invokeError)
  if(data?.error)throw Error(data.error)
  return data as T
 }
@@ -192,12 +200,23 @@ export function disposeAuth(){
  session.value=null;user.value=null;profile.value=null
 }
 
-export function authErrorMessage(e:unknown){
- const message=e instanceof Error?e.message:String(e)
+export function userErrorMessage(e:unknown){
+ const message=typeof e==='string'?e:e instanceof Error?e.message:String((e as {message?:unknown})?.message||'')
+ if(!message)return '操作失败，请稍后重试。'
  if(/Invalid login credentials/i.test(message))return '邮箱或密码不正确。'
  if(/Email not confirmed/i.test(message))return '邮箱还没有完成验证，请先完成邮箱验证。'
- if(/User already registered/i.test(message))return '这个邮箱已经注册，请直接登录或重置密码。'
- if(/rate limit/i.test(message))return '操作过于频繁，请稍后再试。'
- if(/Admin permission required/i.test(message))return '当前账号没有管理员权限。'
- return message
+ if(/User already registered|already been registered|email.*already.*exist/i.test(message))return '这个邮箱已经注册，请直接登录或重置密码。'
+ if(/Password should be at least|password.*(minimum|at least).*characters/i.test(message))return '密码长度不符合要求，请使用至少 8 位密码。'
+ if(/rate limit|too many requests/i.test(message))return '操作过于频繁，请稍后再试。'
+ if(/Admin permission required|permission denied|not authorized|unauthorized|forbidden|missing authorization token|invalid session/i.test(message))return '当前账号没有管理员权限或登录状态已失效，请重新登录。'
+ if(/Edge Function returned a non-2xx status code/i.test(message))return '服务器处理失败，请稍后重试。如问题持续，请联系管理员检查云端函数日志。'
+ if(/Failed to fetch|NetworkError|network request failed|fetch failed/i.test(message))return '网络连接失败，请检查网络后重试。'
+ if(/JWT expired|token.*expired/i.test(message))return '登录状态已过期，请重新登录。'
+ if(/Invalid JWT|invalid token/i.test(message))return '登录凭证无效，请重新登录。'
+ if(/not found|user.*does not exist/i.test(message))return '未找到对应账号或数据，请刷新后重试。'
+ if(/duplicate key|unique constraint|23505/i.test(message))return '该信息已存在，请检查后重试。'
+ if(/[㐀-鿿]/.test(message))return message
+ return '操作失败，请稍后重试。'
 }
+
+export const authErrorMessage=userErrorMessage

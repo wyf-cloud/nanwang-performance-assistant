@@ -11,7 +11,7 @@ async function setup(){
  let callback:(event:string,value:any)=>void=()=>{}
  const result=vi.fn().mockResolvedValue({data:profile('account-a'),error:null})
  const single=vi.fn(()=>result()),eq=vi.fn(()=>({single})),select=vi.fn(()=>({eq})),insert=vi.fn().mockResolvedValue({error:null})
- const client={auth:{getSession:vi.fn().mockResolvedValue({data:{session:null},error:null}),onAuthStateChange:vi.fn((fn:any)=>{callback=fn;return {data:{subscription:{unsubscribe:vi.fn()}}}}),signInWithPassword:vi.fn(),signOut:vi.fn().mockResolvedValue({error:null})},from:vi.fn(()=>({select,insert})),rpc:vi.fn().mockResolvedValue({error:null})}
+ const client={auth:{getSession:vi.fn().mockResolvedValue({data:{session:null},error:null}),onAuthStateChange:vi.fn((fn:any)=>{callback=fn;return {data:{subscription:{unsubscribe:vi.fn()}}}}),signInWithPassword:vi.fn(),signOut:vi.fn().mockResolvedValue({error:null})},functions:{invoke:vi.fn()},from:vi.fn(()=>({select,insert})),rpc:vi.fn().mockResolvedValue({error:null})}
  vi.doMock('../src/supabase',()=>({supabaseConfigured:true,requireSupabase:()=>client}))
  const mod=await import('../src/auth/auth')
  dispose=mod.disposeAuth
@@ -67,7 +67,7 @@ describe('authentication state ordering',()=>{
   const logout=auth.signOut()
   expect(auth.isActive.value).toBe(false);expect(auth.user.value).toBeNull()
   pending.resolve({error:Error('offline')})
-  await expect(logout).rejects.toThrow('offline')
+  await expect(logout).rejects.toThrow('操作失败，请稍后重试。')
   expect(auth.user.value).toBeNull()
  })
  it('keeps a late token-refresh event from reactivating a locally signed-out workspace',async()=>{
@@ -112,5 +112,22 @@ describe('authentication state ordering',()=>{
   pending.resolve({data:{session:session('account-a'),user:session('account-a').user},error:null})
   await expect(login).rejects.toThrow(/登录状态已变化/)
   expect(auth.user.value).toBeNull()
+ })
+})
+
+
+describe('localized platform errors',()=>{
+ it('extracts the Edge Function JSON message and presents it in Chinese',async()=>{
+  const {auth,client}=await setup()
+  client.functions.invoke.mockResolvedValueOnce({data:null,error:Object.assign(new Error('Edge Function returned a non-2xx status code'),{context:new Response(JSON.stringify({error:'这个邮箱已经注册，请直接登录或重置密码。'}),{status:400,headers:{'content-type':'application/json'}})})})
+  await expect(auth.adminCreateUser({email:'exists@example.test',password:'password123',displayName:'Fixture'})).rejects.toThrow('这个邮箱已经注册，请直接登录或重置密码。')
+ })
+ it('maps common Supabase and network failures to Chinese',async()=>{
+  const {authErrorMessage}=await import('../src/auth/auth')
+  expect(authErrorMessage(new Error('Edge Function returned a non-2xx status code'))).toContain('服务器处理失败')
+  expect(authErrorMessage(new Error('User already registered'))).toContain('邮箱已经注册')
+  expect(authErrorMessage(new Error('Failed to fetch'))).toContain('网络连接失败')
+  expect(authErrorMessage(new Error('permission denied'))).toContain('没有管理员权限')
+  expect(authErrorMessage(new Error('opaque SDK failure'))).toBe('操作失败，请稍后重试。')
  })
 })

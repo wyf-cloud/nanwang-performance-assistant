@@ -11,6 +11,7 @@ import {projectDirs,projectDataDir} from './model'
 import RecognitionList from './RecognitionList.vue'
 import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
+import {userErrorMessage} from './auth/auth'
 
 const props=defineProps<{root?:Root;config:Config;library:string;busy:string;database?:LocalDB;accountId?:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
 const emit=defineEmits<{changed:[]}>()
@@ -52,7 +53,7 @@ onUnmounted(()=>{window.removeEventListener('storage',reloadSavedApiKey);if(save
 async function scanNow(){
  if(!props.root)throw Error('请先打开资料库')
  loading.value=true;localError.value='';status.value='正在扫描项目文件夹'
- try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+ try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }
 function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[],set=new Set(selectedPaths.value);for(const d of docs)on?set.add(d.path):set.delete(d.path);selectedPaths.value=[...set]}
 async function syncPaths(){
@@ -63,11 +64,11 @@ async function syncPaths(){
   status.value=result.updated?`已同步 ${result.updatedPaths} 个附件路径，更新 ${result.updated} 个单元格（${summary}）。新增合同 ${result.addedContracts} 行、发票 ${result.addedInvoices} 行。备份保存在 ${result.backup}`:`已核对 ${result.scanned} 个附件，总表附件路径无需更新。`
   if(result.warnings.length)status.value+=`\n待核对 ${result.warnings.length} 项\n`+result.warnings.join('\n')
   emit('changed');if(result.warnings.length)ElMessage.warning('附件同步已完成，部分资料需要核对');else ElMessage.success(result.updated?'已写入并复读验证全部附件路径':'附件路径已是最新')
- }catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+ }catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }
 async function refreshModels(test=false){
  localError.value='';connected.value=false
- try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){localError.value=e.message||String(e)}
+ try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){localError.value=userErrorMessage(e)}
 }
 async function startRecognition(){
  if(!apiKey.value.trim())throw Error('请输入 DeepSeek API Key')
@@ -79,7 +80,7 @@ async function startRecognition(){
   records.value=await recognizeDocuments(docs,{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
   status.value=`识别结束，可导入 ${records.value.filter(x=>x.status==='ready').length} 份，待复核 ${records.value.filter(x=>['review','mixed'].includes(x.status)).length} 份`
   acceptedPaths.value=records.value.filter(x=>x.status==='ready').map(x=>x.document.path)
- }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else localError.value=e.message||String(e)}finally{controller=undefined;loading.value=false}
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;loading.value=false}
 }
 function updateReview(record:Recognition){records.value=records.value.map(r=>r.document.path===record.document.path?record:r)}
 async function retryRecognition(record:Recognition){
@@ -96,13 +97,13 @@ async function retryRecognition(record:Recognition){
   const selected=new Set(acceptedPaths.value);selected.delete(record.document.path);if(next.status==='ready')selected.add(next.document.path);acceptedPaths.value=[...selected]
   status.value=next.status==='error'?`单文件重新识别仍失败：${next.reason}`:`已重新识别 ${record.document.name}，状态：${next.status==='ready'?'可导入':next.status==='review'?'待复核':next.status==='no-match'?'未命中':'混合型号'}`
   if(next.status==='error')ElMessage.warning('该文件重新识别仍失败，可查看详情后再次重试');else ElMessage.success(status.value)
- }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else localError.value=e.message||String(e)}finally{controller=undefined;retryingPath.value='';loading.value=false}
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;retryingPath.value='';loading.value=false}
 }
 function cancel(){controller?.abort(new DOMException('用户停止识别','AbortError'))}
 async function importResults(){
  if(!chosenRecognitions.value.length)throw Error('请勾选至少一份“可导入”识别结果')
  loading.value=true;localError.value=''
- try{const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}}),options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value};const preview=await props.runWorker('ai-name-preview',{records,targetText:targetText.value,...options});if(preview.renamedContracts.length){const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n');try{await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})}catch{return}}const result=await props.runWorker('ai-import',{records,targetText:targetText.value,...options,expectedNameChanges:preview.renamedContracts});status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`;emit('changed');ElMessage.success('AI 识别结果已写入并复读验证')}catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+ try{const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}}),options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value};const preview=await props.runWorker('ai-name-preview',{records,targetText:targetText.value,...options});if(preview.renamedContracts.length){const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n');try{await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})}catch{return}}const result=await props.runWorker('ai-import',{records,targetText:targetText.value,...options,expectedNameChanges:preview.renamedContracts});status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`;emit('changed');ElMessage.success('AI 识别结果已写入并复读验证')}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }
 </script>
 <template>

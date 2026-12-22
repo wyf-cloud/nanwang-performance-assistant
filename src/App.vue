@@ -15,7 +15,7 @@ import {draftEntryStatus} from './draft-entry'
 import DraftProgressPanel from './DraftProgress.vue'
 import {createProgress,applyProgress,finishProgress,requestProgressPause,restoreProgress,DraftPauseError,type DraftProgress,type ProgressUpdate} from './draft-progress'
 import {requireDirectoryPermission,pickDirectory,validDirectoryName,isCancelled,isMissing,fromWorkerError} from './directories'
-import {useAuth} from './auth/auth'
+import {useAuth,userErrorMessage} from './auth/auth'
 import AdminPanel from './AdminPanel.vue'
 const nav=[{name:'资料工作台',icon:Library},{name:'数据预检',icon:ClipboardCheck},{name:'草稿录入',icon:UploadCloud},{name:'任务记录',icon:History}]
 const auth=useAuth(),adminOpen=ref(false),appStarted=ref(false),appStarting=ref(false)
@@ -44,7 +44,7 @@ function notice(s:string){tip.value=s;tipKind.value='success';error.value='';ElM
 function warnNotice(s:string){tip.value=s;tipKind.value='warning';error.value='';ElMessage.warning(s)}
 async function confirm(s:string){await ElMessageBox.confirm(s,'请核对',{confirmButtonText:'确认',cancelButtonText:'取消',closeOnClickModal:false})}
 function clear(){tipKind.value='success';out.value=undefined;current.value='';selected.value='';mode.value='录入所有合同';limit.value=100;binding.value=undefined;jobs.value=[];reviewNotes.value={};level.value=filter.value=sheet.value='';tip.value='';error.value='';ready.value=false;progress.value=undefined;progressRunFilter.value='';progressStorageWarning.value='';ownsProgress=false}
-async function act(label:string,fn:()=>Promise<void>){if(disposed||busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!disposed&&!isCancelled(e)){error.value=e.message||String(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
+async function act(label:string,fn:()=>Promise<void>){if(disposed||busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!disposed&&!isCancelled(e)){error.value=userErrorMessage(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
 async function refresh(){
  if(disposed)return
  history.value=await db.read('audits:'+library.value)||[]
@@ -82,7 +82,7 @@ function unbindPage(){binding.value=undefined;jobs.value=[];selected.value=''}
 let pollId=0
 let browserPoll:number|undefined
 function setBrowserUnavailable(e:unknown){
- browserError.value=e instanceof Error?e.message:String(e)
+ browserError.value=userErrorMessage(e)
  if(browserPoll!==undefined){window.clearInterval(browserPoll);browserPoll=undefined}
  if(!running.value)unbindPage()
 }
@@ -137,7 +137,7 @@ async function startLocalApp(){
    if(recent.root)await useRoot(recent.root)
    if(recent.warning)restoreWarning.value=recent.warning
   })
- }catch(e:any){if(!disposed)error.value=e.message||String(e)}
+ }catch(e:any){if(!disposed)error.value=userErrorMessage(e)}
  finally{appStarting.value=false}
 }
 function importOldLocalData(){void act('正在导入登录前本机记录',async()=>{

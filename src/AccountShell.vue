@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,onErrorCaptured,ref} from 'vue'
 import {ShieldCheck} from 'lucide-vue-next'
-import {disposeAuth,useAuth} from './auth/auth'
+import {disposeAuth,useAuth,userErrorMessage} from './auth/auth'
 import App from './App.vue'
 import AuthPage from './AuthPage.vue'
 const auth=useAuth()
@@ -12,7 +12,7 @@ const accountKey=computed(()=>isActive.value?user.value?.id:null)
 function checkRecovery(){if(window.location.hash.includes('type=recovery'))recovery.value=true}
 function reload(){window.location.reload()}
 onErrorCaptured((cause)=>{
- appError.value=cause instanceof Error?cause.message:String(cause)
+ appError.value=userErrorMessage(cause)
  return false
 })
 onMounted(()=>{window.addEventListener('hashchange',checkRecovery);void auth.initialize()})

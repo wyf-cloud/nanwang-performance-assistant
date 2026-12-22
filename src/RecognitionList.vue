@@ -8,6 +8,7 @@ import {recognitionLabels,filterRecognitions} from './recognition-list'
 import {matchesModel} from './model-match'
 import {ElMessage} from 'element-plus'
 import {confirmInvoiceReview,invoiceGrossValue} from './invoice-review'
+import {userErrorMessage} from './auth/auth'
 const invoiceHeadFields=[{key:'number',label:'发票号码'},{key:'date',label:'开票日期'},{key:'net',label:'不含税金额（元）'},{key:'gross',label:'含税金额（元）'},{key:'buyer',label:'购买方'},{key:'seller',label:'销售方'}] as const
 const invoiceItemFields=[{key:'goods',label:'货物名称'},{key:'model',label:'产品型号'},{key:'qty',label:'数量'},{key:'unit',label:'单位'},{key:'price',label:'不含税单价（元）'},{key:'net',label:'不含税金额（元）'},{key:'rate',label:'税率'},{key:'tax',label:'税额（元）'},{key:'gross',label:'含税金额（元）'}] as const
 const props=defineProps<{config:Config;records:Recognition[];targets:string[];selectedPaths:string[];disabled:boolean;retryingPath?:string}>()
@@ -27,7 +28,7 @@ watch(pages,n=>{page.value=Math.min(page.value,n)})
 watch(page,()=>{if(scroll.value)scroll.value.scrollTop=0})
 function toggle(paths:string[],on:boolean){const next=new Set(props.selectedPaths);for(const p of paths)on?next.add(p):next.delete(p);emit('update:selectedPaths',[...next])}
 function reviewed(record:Recognition){emit('review',record);toggle([record.document.path],record.status==='ready')}
-function confirmInvoice(record:Recognition){try{reviewed(confirmInvoiceReview(record,props.targets))}catch(error:any){ElMessage.error(error?.message||String(error))}}
+function confirmInvoice(record:Recognition){try{reviewed(confirmInvoiceReview(record,props.targets))}catch(error:any){ElMessage.error(userErrorMessage(error))}}
 function editableInvoice(record:Recognition){return record.kind==='invoice'&&!record.invoiceReview?.confirmed&&(record.status==='mixed'||record.status==='review')}
 function editInvoiceField(record:Recognition,section:'head'|'item',key:string,value:string,index=0){
  const current=record.extracted?.invoice;if(!current)return
