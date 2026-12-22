@@ -1,0 +1,47 @@
+{
+  "name": "nanwang-ledger",
+  "version": "1.11.7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "test": "vitest run tests/ --exclude artifacts/**",
+    "e2e": "node tools/e2e.mjs",
+    "test:library": "node tools/reproduce-library.mjs",
+    "sample": "node --import tsx tools/sample.ts",
+    "forms": "node --import tsx tools/forms.mjs",
+    "test:owner-selection": "node tools/owner-selection-qa.mjs",
+    "test:unit-selection": "node tools/unit-selection-qa.mjs",
+    "test:recognition": "node tools/recognition-qa.mjs",
+    "test:contract-review": "node tools/contract-review-qa.mjs",
+    "draft-entry-qa": "node tools/draft-entry-qa.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0",
+    "@supabase/supabase-js": "^2.121.0",
+    "decimal.js": "^10.6.0",
+    "dexie": "^4.4.7",
+    "element-plus": "^2.14.9",
+    "exceljs": "^4.4.0",
+    "lucide-vue-next": "^0.577.0",
+    "pdf-lib": "^1.17.1",
+    "vue": "^3.5.47",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/wicg-file-system-access": "^2023.10.7",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.9",
+    "playwright": "^1.60.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "5.9",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
+    "vue-tsc": "^3.4.1"
+  }
+}

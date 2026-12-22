@@ -1,0 +1,196 @@
+<script setup lang="ts">
+import {computed,onUnmounted,ref,watch} from 'vue'
+import {ElMessage,ElMessageBox} from 'element-plus'
+import {BrainCircuit,RefreshCw,FolderSearch,ScanLine,KeyRound,LoaderCircle,Check,TriangleAlert,X} from 'lucide-vue-next'
+import {db} from './runner'
+import {apiKeyStorageName,loadSavedApiKey,saveApiKey} from './ai-credentials'
+import type {Root} from './library'
+import type {Config} from './model'
+import {classifyRecognition,DEFAULT_AI_MODEL,listAIModels,testAIConnection,parseTargetModels,recognizeDocuments,type Recognition} from './ai'
+import {projectDirs,projectDataDir} from './model'
+import RecognitionList from './RecognitionList.vue'
+import ProjectAttachmentList from './ProjectAttachmentList.vue'
+import {scanProjects,type ProjectScan} from './project'
+
+const props=defineProps<{root?:Root;config:Config;library:string;busy:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
+const emit=defineEmits<{changed:[]}>()
+const savedCredential=loadSavedApiKey(),keyStorageError=ref(savedCredential.error)
+const scan=ref<ProjectScan>(),scanError=ref(''),model=ref(DEFAULT_AI_MODEL),models=ref<string[]>([DEFAULT_AI_MODEL]),apiKey=ref(savedCredential.value),targetText=ref(''),autoRenameDuplicates=ref(true),duplicateNamePosition=ref<'suffix'|'prefix'>('suffix'),selectedPaths=ref<string[]>([]),records=ref<Recognition[]>([]),acceptedPaths=ref<string[]>([]),status=ref(''),localError=ref(''),loading=ref(false),connected=ref(false),retryingPath=ref('')
+let controller:AbortController|undefined,saveTimer:number|undefined
+const selectedPathSet=computed(()=>new Set(selectedPaths.value))
+const selectedDocs=computed(()=>scan.value?.files.filter(x=>selectedPathSet.value.has(x.path)&&x.directory<2)||[])
+const eligible=computed(()=>records.value.filter(x=>x.status==='ready'))
+const chosenRecognitions=computed(()=>eligible.value.filter(x=>acceptedPaths.value.includes(x.document.path)))
+const totalSelectedSize=computed(()=>selectedDocs.value.reduce((sum,x)=>sum+x.size,0))
+const bytes=(n:number)=>n<1024*1024?`${(n/1024).toFixed(0)} KB`:`${(n/1024/1024).toFixed(1)} MB`
+const duplicateNameExample=computed(()=>duplicateNamePosition.value==='prefix'?'01_电力设备买卖合同书':'电力设备买卖合同书_01')
+async function loadSettings(){
+ if(!props.library)return
+ const saved=await db.read('ai:'+props.library)
+ if(saved){model.value=saved.model||DEFAULT_AI_MODEL;targetText.value=saved.targetModels||'';autoRenameDuplicates.value=saved.autoRenameDuplicates!==false;duplicateNamePosition.value=saved.duplicateNamePosition==='prefix'?'prefix':'suffix'}
+}
+function saveSettings(){
+ if(saveTimer)window.clearTimeout(saveTimer)
+ saveTimer=window.setTimeout(()=>{if(props.library)void db.keep('ai:'+props.library,{model:model.value,targetModels:targetText.value,autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value})},400)
+}
+watch(()=>props.library,()=>{void loadSettings()},{immediate:true})
+watch([model,targetText,autoRenameDuplicates,duplicateNamePosition],saveSettings)
+watch(targetText,()=>{if(records.value.length){records.value=records.value.map(r=>classifyRecognition(r,parseTargetModels(targetText.value),props.config));acceptedPaths.value=[]}})
+watch(apiKey,()=>{connected.value=false})
+function persistApiKey(event:Event){
+ keyStorageError.value=saveApiKey((event.target as HTMLInputElement).value).error
+}
+function reloadSavedApiKey(event:StorageEvent){
+ if(event.storageArea!==window.localStorage||event.key!==apiKeyStorageName&&event.key!==null)return
+ const saved=loadSavedApiKey()
+ apiKey.value=saved.value;keyStorageError.value=saved.error
+}
+window.addEventListener('storage',reloadSavedApiKey)
+onUnmounted(()=>{window.removeEventListener('storage',reloadSavedApiKey);if(saveTimer)window.clearTimeout(saveTimer);controller?.abort()})
+async function scanNow(){
+ if(!props.root)throw Error('请先打开资料库')
+ loading.value=true;localError.value='';status.value='正在扫描项目文件夹'
+ try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+}
+function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[],set=new Set(selectedPaths.value);for(const d of docs)on?set.add(d.path):set.delete(d.path);selectedPaths.value=[...set]}
+async function syncPaths(){
+ loading.value=true;localError.value='';status.value='正在扫描并同步全部项目的附件路径'
+ try{
+  const result=await props.runWorker('project-paths'),counts=result.counts
+  const summary=`合同 ${counts.contractFile}、发票 ${counts.invoiceFile}、查验截图 ${counts.screenFile}、更名证明 ${counts.proofFile} 个单元格`
+  status.value=result.updated?`已同步 ${result.updatedPaths} 个附件路径，更新 ${result.updated} 个单元格（${summary}）。新增合同 ${result.addedContracts} 行、发票 ${result.addedInvoices} 行。备份保存在 ${result.backup}`:`已核对 ${result.scanned} 个附件，总表附件路径无需更新。`
+  if(result.warnings.length)status.value+=`\n待核对 ${result.warnings.length} 项\n`+result.warnings.join('\n')
+  emit('changed');if(result.warnings.length)ElMessage.warning('附件同步已完成，部分资料需要核对');else ElMessage.success(result.updated?'已写入并复读验证全部附件路径':'附件路径已是最新')
+ }catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+}
+async function refreshModels(test=false){
+ localError.value='';connected.value=false
+ try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){localError.value=e.message||String(e)}
+}
+async function startRecognition(){
+ if(!apiKey.value.trim())throw Error('请输入 DeepSeek API Key')
+ const targets=parseTargetModels(targetText.value);if(!targets.length)throw Error('请填写至少一个筛选型号')
+ const docs=selectedDocs.value;if(!docs.length)throw Error('请勾选合同和/或发票文件')
+ if(docs.some(x=>x.size>100*1024*1024))throw Error('选择的文件超过 DeepSeek OCR 的单文件上限 100 MiB')
+ acceptedPaths.value=[];records.value=[];controller=new AbortController();loading.value=true;localError.value=''
+ try{
+  records.value=await recognizeDocuments(docs,{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
+  status.value=`识别结束，可导入 ${records.value.filter(x=>x.status==='ready').length} 份，待复核 ${records.value.filter(x=>['review','mixed'].includes(x.status)).length} 份`
+  acceptedPaths.value=records.value.filter(x=>x.status==='ready').map(x=>x.document.path)
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else localError.value=e.message||String(e)}finally{controller=undefined;loading.value=false}
+}
+function updateReview(record:Recognition){records.value=records.value.map(r=>r.document.path===record.document.path?record:r)}
+async function retryRecognition(record:Recognition){
+ if(loading.value||props.busy||!records.value.some(r=>r.document.path===record.document.path))return
+ const targets=parseTargetModels(targetText.value)
+ if(!apiKey.value.trim()){localError.value='请输入 DeepSeek API Key 后重新识别';return}
+ if(!targets.length){localError.value='请填写至少一个筛选型号后重新识别';return}
+ if(record.document.size>100*1024*1024){localError.value='该文件超过 DeepSeek OCR 的单文件上限 100 MiB';return}
+ retryingPath.value=record.document.path;controller=new AbortController();loading.value=true;localError.value=''
+ try{
+  const [next]=await recognizeDocuments([record.document],{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
+  if(!next)throw Error('单文件识别未返回结果')
+  records.value=records.value.map(r=>r.document.path===record.document.path?next:r)
+  const selected=new Set(acceptedPaths.value);selected.delete(record.document.path);if(next.status==='ready')selected.add(next.document.path);acceptedPaths.value=[...selected]
+  status.value=next.status==='error'?`单文件重新识别仍失败：${next.reason}`:`已重新识别 ${record.document.name}，状态：${next.status==='ready'?'可导入':next.status==='review'?'待复核':next.status==='no-match'?'未命中':'混合型号'}`
+  if(next.status==='error')ElMessage.warning('该文件重新识别仍失败，可查看详情后再次重试');else ElMessage.success(status.value)
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else localError.value=e.message||String(e)}finally{controller=undefined;retryingPath.value='';loading.value=false}
+}
+function cancel(){controller?.abort(new DOMException('用户停止识别','AbortError'))}
+async function importResults(){
+ if(!chosenRecognitions.value.length)throw Error('请勾选至少一份“可导入”识别结果')
+ loading.value=true;localError.value=''
+ try{const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}}),options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value};const preview=await props.runWorker('ai-name-preview',{records,targetText:targetText.value,...options});if(preview.renamedContracts.length){const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n');try{await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})}catch{return}}const result=await props.runWorker('ai-import',{records,targetText:targetText.value,...options,expectedNameChanges:preview.renamedContracts});status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`;emit('changed');ElMessage.success('AI 识别结果已写入并复读验证')}catch(e:any){localError.value=e.message||String(e)}finally{loading.value=false}
+}
+</script>
+<template>
+ <section class="project-workspace block">
+  <div class="workspace-title"><div><span class="tile"><FolderSearch/></span><div><h2>项目扫描与 AI 识别</h2><p>扫描项目目录，一键同步全部附件路径，并筛选型号后识别合同与发票。</p></div></div><button :disabled="!root||loading||!!busy" @click="scanNow"><RefreshCw/>{{scan?'扫描刷新项目':'扫描项目'}}</button></div>
+  <div v-if="!root" class="workspace-empty"><FolderSearch/><p>打开资料库后即可扫描 01_项目数据 内的各项目文件夹。</p></div>
+  <template v-else>
+   <div class="workspace-actions"><div><b>{{scan?`${scan.projects.length} 个项目 · ${scan.contracts.length} 份合同文件 · ${scan.invoices.length} 张发票`:'尚未扫描'}}</b><small>实际项目统一放在 {{projectDataDir}} 内，合同直接放在合同附件目录，发票按逐票目录归档，分别放入发票、查验截图和更名证明。</small></div><button class="text" :disabled="!scan||loading" title="选择所有项目的发票，包含其他分页和筛选外的文件" @click="toggleKind(1,true)">全选发票</button><button class="text" :disabled="!scan||loading" title="选择所有项目的合同，包含其他分页和筛选外的文件" @click="toggleKind(0,true)">全选合同</button><button class="text" :disabled="!selectedPaths.length||loading" @click="selectedPaths=[]">清除选择</button></div>
+   <div v-if="scan&&!scan.projects.length" class="muted">未发现完整项目目录，请在 {{projectDataDir}} 内创建项目，并确认每个项目均包含 {{projectDirs.join('、')}}。</div>
+   <ProjectAttachmentList v-if="scan?.projects.length" :scan="scan" v-model:selected-paths="selectedPaths" :disabled="loading||!!busy"/>
+   <div v-if="scan?.unsupported.length" class="scan-warning"><TriangleAlert/>有 {{scan.unsupported.length}} 个发票目录内文件格式未支持，当前识别格式为 PDF、JPG、JPEG、PNG。</div>
+   <div class="workspace-actions"><div><b>已选 {{selectedDocs.length}} 个文件 · {{bytes(totalSelectedSize)}}</b><small>同步会扫描全部项目的四类附件，无需勾选。勾选仅用于 AI 识别合同和发票。</small></div><button :disabled="!root||loading||!!busy" @click="syncPaths"><RefreshCw/>同步总表附件路径</button></div>
+  </template>
+  <div v-if="localError" class="workspace-error"><TriangleAlert/>{{localError}}</div><p v-if="status&&!loading" class="workspace-status"><Check/>{{status}}</p>
+ </section>
+ <section class="block ai-settings">
+  <div class="workspace-title ai-settings-heading">
+   <div class="ai-settings-heading-main"><span class="tile"><BrainCircuit/></span><div><h2>AI 模型与筛选</h2><p>设置识别模型与目标型号，处理上方勾选的合同和发票。</p></div></div>
+   <span class="connection" :class="{connected}" role="status"><span class="connection-dot" aria-hidden="true"></span>{{connected?'已连接':'待连接'}}</span>
+  </div>
+  <div class="ai-grid">
+   <div class="ai-field"><label for="ai-model">识别模型</label><select id="ai-model" v-model="model" :disabled="loading" aria-describedby="ai-model-help"><option v-for="item in models" :key="item" :value="item">{{item}}</option></select><small id="ai-model-help">默认 deepseek-flash，可刷新当前账户可用模型。</small></div>
+   <div class="ai-field"><label for="ai-api-key">DeepSeek API Key</label><input id="ai-api-key" v-model="apiKey" @input="persistApiKey" type="password" autocomplete="off" placeholder="粘贴 API Key" aria-describedby="ai-key-help" :disabled="loading"><small id="ai-key-help" :class="{'key-storage-error':keyStorageError}" :role="keyStorageError?'alert':undefined">{{keyStorageError||(apiKey.trim()?'已自动保存在本机，重新打开网页会自动填入。清空输入框可删除已保存的密钥。':'填写后自动保存在当前浏览器，刷新或关闭网页后仍会记住。请仅在可信电脑上保存。')}}</small></div>
+  </div>
+  <div class="ai-buttons"><button @click="refreshModels(false)" :disabled="!apiKey.trim()||loading"><RefreshCw/>刷新模型列表</button><button @click="refreshModels(true)" :disabled="!apiKey.trim()||loading"><KeyRound/>测试连接</button></div>
+  <div class="ai-target-field"><div class="ai-target-label"><label for="ai-target-models">目标型号</label><small id="ai-target-help">可填系列 SCB 或完整规格，多个型号以换行、逗号或分号分隔</small></div><textarea id="ai-target-models" v-model="targetText" rows="3" placeholder="例如 KYN28A-12、XGN2-12" aria-describedby="ai-target-help" :disabled="loading"></textarea></div>
+  <div class="duplicate-name-settings">
+   <div class="duplicate-name-toggle"><label for="ai-auto-rename">AI 导入遇到合同名称重复时自动编号</label><input id="ai-auto-rename" v-model="autoRenameDuplicates" type="checkbox" :disabled="loading" aria-describedby="ai-auto-rename-help"></div>
+   <div class="duplicate-name-position"><label for="ai-name-position">编号位置</label><select id="ai-name-position" v-model="duplicateNamePosition" :disabled="loading||!autoRenameDuplicates" aria-describedby="ai-auto-rename-help"><option value="suffix">后缀（合同名称_01）</option><option value="prefix">前缀（01_合同名称）</option></select></div>
+   <small id="ai-auto-rename-help">自动编号默认开启，导入前会列出名称变化供确认。示例：{{duplicateNameExample}}。设置保存在当前资料库。</small>
+  </div>
+  <div class="ai-disclosure"><p>勾选的 PDF 或图片将发送至 DeepSeek OCR 与模型接口，并产生 API 用量。PDF 整份 OCR 截断时会逐页重试，增加 API 用量。取消识别后，已提交的云端 OCR 任务仍可能完成并计入用量。</p><p>支持系列型号匹配，保留原始完整规格。完整的目标记录及已确认人工复核的合同可导入。合同缺失字段可在详情中补充，混合型号发票仍需单独核对。</p></div>
+  <div class="ai-run"><div class="ai-run-buttons"><button class="primary" @click="startRecognition" :disabled="!selectedDocs.length||!apiKey.trim()||!parseTargetModels(targetText).length||loading||!!busy"><ScanLine/>开始 AI 扫描</button><button v-if="loading&&controller" @click="cancel"><X/>停止等待</button></div><span v-if="loading" class="ai-run-status" role="status"><LoaderCircle class="spin"/>{{status||'处理中'}}</span><span v-else class="ai-run-hint">{{selectedDocs.length?'已选 '+selectedDocs.length+' 个文件用于 AI 识别':'请先在上方勾选合同或发票'}}</span></div>
+  <RecognitionList v-if="records.length" :config="config" :records="records" :targets="parseTargetModels(targetText)" :selected-paths="acceptedPaths" :disabled="loading||!!busy" :retrying-path="retryingPath" @update:selected-paths="acceptedPaths=$event" @import="importResults" @review="updateReview" @retry="retryRecognition"/>
+ </section>
+</template>
+
+<style scoped>
+.ai-settings{min-width:0}
+.ai-settings-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+.ai-settings-heading-main{display:flex;align-items:center;gap:12px;min-width:0}
+.ai-settings-heading-main .tile{flex:none}
+.ai-settings-heading h2{font-size:18px;line-height:1.4;margin:0 0 5px}
+.ai-settings-heading p{font-size:12px;line-height:1.7;color:var(--muted);margin:0}
+.connection{display:inline-flex;align-items:center;gap:6px;flex:none;white-space:nowrap;border:1px solid var(--line);background:#f7f9fa;color:var(--muted);border-radius:20px;padding:5px 10px;font-size:12px;line-height:1.5}
+.connection-dot{width:6px;height:6px;border-radius:50%;background:#8a9da5}
+.connection.connected{color:var(--accent);border-color:#c7e4dc;background:var(--tint)}
+.connection.connected .connection-dot{background:var(--accent)}
+.ai-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:20px}
+.ai-field{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ai-field label,.ai-target-label label{font-size:13px;font-weight:600;line-height:1.5;color:var(--ink)}
+.ai-field input,.ai-field select{width:100%;height:42px;box-sizing:border-box;margin:0;font-size:14px}
+.ai-field small,.ai-target-label small{font-size:12px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
+.ai-field small.key-storage-error{color:#9f3a29}
+.ai-field input:disabled,.ai-field select:disabled,.ai-target-field textarea:disabled{background:#f5f7f8;color:#70858d}
+.ai-buttons{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin:14px 0 22px}
+.ai-settings button{min-height:40px;font-size:13px;padding:9px 14px;justify-content:center}
+.ai-settings button svg{width:16px;height:16px;flex:none}
+.ai-target-field{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ai-target-label{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ai-target-field textarea{box-sizing:border-box;width:100%;min-height:92px;max-height:280px;resize:vertical;padding:10px 12px;border:1px solid #c8d7db;border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-size:14px;line-height:1.6;margin:0}
+.ai-settings input::placeholder,.ai-target-field textarea::placeholder{color:#81949d;opacity:1}
+.ai-settings input:focus-visible,.ai-settings select:focus-visible,.ai-settings textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.duplicate-name-settings{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,320px);gap:10px 18px;align-items:center;margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:#fbfcfc}
+.duplicate-name-settings>small{grid-column:1/-1;font-size:12px;line-height:1.7;color:var(--muted)}
+.duplicate-name-toggle{display:flex;align-items:center;gap:10px;min-height:40px}
+.duplicate-name-toggle label,.duplicate-name-position label{font-size:13px;font-weight:600;color:var(--ink)}
+.duplicate-name-toggle input{width:17px;height:17px;accent-color:var(--accent)}
+.duplicate-name-position{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+.duplicate-name-position select{height:40px;width:100%;box-sizing:border-box;border:1px solid #c8d7db;border-radius:6px;background:#fff;color:var(--ink);font:inherit;padding:0 10px}
+.duplicate-name-position select:disabled{background:#f5f7f8;color:#70858d}
+.ai-disclosure{margin-top:16px;padding:12px 14px;background:#f5f8f9;border-left:3px solid #d6e5e8;border-radius:0 5px 5px 0;font-size:12px;line-height:1.8;color:var(--muted)}
+.ai-disclosure p{margin:0}.ai-disclosure p+p{margin-top:4px}
+.ai-run{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:18px;margin-top:20px}
+.ai-run-buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ai-run .primary{min-height:42px;padding:10px 18px}
+.ai-run-hint,.ai-run-status{font-size:12px;color:var(--muted);line-height:1.7;overflow-wrap:anywhere}
+.ai-run-status{display:flex;align-items:center;gap:6px;min-width:0}
+.ai-run-status svg{width:16px;height:16px;flex:none}
+@media(max-width:700px){
+ .ai-settings-heading{align-items:flex-start;flex-wrap:wrap;margin-bottom:20px;gap:12px}
+ .ai-settings-heading-main{flex:1 1 250px}
+ .ai-grid{grid-template-columns:minmax(0,1fr);gap:18px}
+ .ai-buttons{justify-content:flex-start;margin:14px 0 20px}
+ .ai-target-label{align-items:flex-start;flex-direction:column;gap:3px}
+ .ai-target-field textarea{min-height:106px}
+ .duplicate-name-settings{grid-template-columns:minmax(0,1fr)}
+ .duplicate-name-settings>small{grid-column:auto}
+ .duplicate-name-position{grid-template-columns:1fr}
+ .ai-run{align-items:flex-start;flex-direction:column;gap:10px}
+ .ai-disclosure{padding:10px 12px}
+}
+</style>

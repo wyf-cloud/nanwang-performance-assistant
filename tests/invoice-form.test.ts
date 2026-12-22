@@ -1,0 +1,410 @@
+import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it} from 'vitest'
+import {chromium,type Browser,type BrowserContext,type Page} from 'playwright'
+import {build} from 'esbuild'
+
+// All pages and nested frames are served in memory. These tests send no platform requests.
+const origin='https://www.bidding.csg.cn:9090'
+const url=origin+'/gmp/ResourceSupportingMaterialsPrfEdit.html?reviewSupplierId=invoice-fields'
+const invoiceUrl=origin+'/gmp/invoicePrfInfoAdd.html'
+const detailUrl=origin+'/gmp/resoInfoDirRelTagList.html'
+const fields={
+ '发票号码':'00000000000000000001','开票日期':'2025-01-02','开票年份':'2025',
+ '开具金额（不含税/元）':'200','开具金额（含税/元）':'226',
+ '购买方名称':'测试购买方','销售方名称':'测试销售方'
+}
+const pairs=[['开票日期','开票年份'],['开具金额（不含税/元）','开具金额（含税/元）'],['购买方名称','销售方名称']]
+const input=(name:string,hint=true)=>`<input data-field="${name}" ${hint&&name==='开票日期'?'placeholder="请选择日期"':''} ${hint&&name==='开票年份'?'placeholder="请选择年度"':''}>`
+const row=(names:string[],hint=true)=>`<div class="form-row">${names.map(name=>`<div><label><span>*</span>${name}：</label></div><div class="form-group">${input(name,hint)}</div>`).join('')}</div>`
+const layout=(hint=true)=>`<div class="field"><label>发票号码</label>${input('发票号码',false)}</div>${pairs.map(p=>row(p,hint)).join('')}`
+let browser:Browser,context:BrowserContext,page:Page,helper:string
+let invoiceHtml='',iframeMode=false,expectedConfirm=0,invoiceExtraScript=''
+beforeAll(async()=>{
+ helper=(await build({entryPoints:['src/form.ts'],bundle:true,format:'iife',write:false,target:'chrome120'})).outputFiles[0]!.text
+ browser=await chromium.launch({channel:'chrome',headless:true})
+},30000)
+afterAll(async()=>{await browser?.close()})
+beforeEach(async()=>{
+ invoiceHtml=layout();iframeMode=false;expectedConfirm=0;invoiceExtraScript=''
+ context=await browser.newContext()
+ await context.route('**/*',route=>{
+  const requestUrl=route.request().url()
+  if(requestUrl===invoiceUrl)return route.fulfill({contentType:'text/html',body:invoiceDocument(invoiceHtml)})
+  if(requestUrl===detailUrl)return route.fulfill({contentType:'text/html',body:detailDocument()})
+  if(requestUrl===url)return route.fulfill({contentType:'text/html',body:`<!doctype html><meta charset="utf-8"><h1>业绩库业绩统计表</h1><button id="save">保存</button><button id="submit">提交</button><table><thead><tr><th>发票号码</th><th>操作</th></tr></thead><tbody></tbody></table><button id="add">新增</button>`})
+  return route.abort()
+ })
+ await context.addInitScript({content:helper})
+ page=await context.newPage();await page.goto(url)
+ await page.addScriptTag({content:behavior})
+ await page.evaluate(()=>{
+  Object.assign(window,{saveCount:0,submitCount:0,confirmCount:0,detailValues:[]})
+  document.querySelector('#save')!.addEventListener('click',()=>{(window as any).saveCount++})
+  document.querySelector('#submit')!.addEventListener('click',()=>{(window as any).submitCount++})
+ })
+})
+afterEach(async()=>{
+ expect(await page.evaluate(()=>[(window as any).saveCount,(window as any).submitCount,(window as any).confirmCount])).toEqual([0,0,expectedConfirm])
+ await context.close()
+})
+const detailKeys=['货物或应税劳务、服务名称','规格型号','单位','数量','单价（不含税）','金额（不含税）','税率（%）','税额','金额（含税）']
+const behavior=`document.addEventListener('click',event=>{
+ const id=event.target.id;
+ if(id==='edit-invoice'){
+  if(location.pathname.endsWith('/invoicePrfInfoAdd.html')){
+   const frame=document.createElement('iframe');frame.src='/gmp/resoInfoDirRelTagList.html';const box=document.createElement('div');box.className='c5-dialog';const close=document.createElement('a');close.className='dialog-win-close';close.textContent='×';close.onclick=()=>box.remove();box.append(frame,close);document.body.append(box);
+  }else{
+   const dialog=document.createElement('div');dialog.setAttribute('role','dialog');dialog.innerHTML=${JSON.stringify(detailMarkup())};document.body.append(dialog);
+  }
+ }
+ if(id==='save-detail'){
+  const root=event.target.closest('[data-detail-root]')||event.target.parentElement;
+  window.top.detailValues=Array.from(root.querySelectorAll('tbody td[data-key]'),cell=>[cell.dataset.key,cell.querySelector('input')?.value||'']);
+  if(window!==parent)window.frameElement.remove();
+  else root.parentElement.remove();
+ }
+ const cell=event.target.closest('td[data-key]');
+ if(cell&&!cell.querySelector('input')){const editor=document.createElement('input');editor.value=cell.textContent||'';cell.textContent='';cell.append(editor)}
+ if(id==='confirm-invoice')window.top.confirmCount++;
+ if(id==='cancel-invoice'){if(window!==parent)window.frameElement.remove();else event.target.parentElement.remove()}
+});`
+function detailMarkup(){return `<section data-detail-root><h2>发票物资明细</h2><button id="add-row">添加</button><table><thead><tr>${detailKeys.map(key=>`<th>${key}</th>`).join('')}</tr></thead><tbody><tr>${detailKeys.map(key=>`<td data-key="${key}"></td>`).join('')}</tr></tbody></table><button id="save-detail">保存</button></section>`}
+function detailDocument(){return `<!doctype html><meta charset="utf-8">${detailMarkup()}<script>${behavior}</script>`}
+function invoiceDocument(html:string){return `<!doctype html><meta charset="utf-8"><h2>发票类型</h2>${html}<button id="edit-invoice">编辑</button><button id="confirm-invoice">确定</button><button id="cancel-invoice">取消</button><script>${behavior}</script><script>${invoiceExtraScript}</script>`}
+async function prepare(html=layout(),frame=false){
+ invoiceHtml=html;iframeMode=frame
+ await page.evaluate(({html,frame,invoiceUrl})=>{
+  document.querySelector('#add')!.addEventListener('click',()=>{
+   const el=document.createElement(frame?'iframe':'div')
+   if(frame)(el as HTMLIFrameElement).src=invoiceUrl
+   else{el.setAttribute('role','dialog');el.innerHTML=html}
+   document.body.append(el)
+  })
+ },{html:invoiceDocument(html),frame:iframeMode,invoiceUrl})
+
+}
+async function send(values:Record<string,string>=fields,lines:Record<string,string>[]=[],contractUnit?:string){return page.evaluate(async ({fields,lines,contractUnit})=>{
+ const data={fields,lines,contractUnit,choices:contractUnit?{detail:{单位:['台','面']}}:undefined,files:{}}
+ try{return {data:await (window as any).__nwDraftHandle({scope:'nw-draft',id:'invoice-fields',code:'',op:'invoice',data})}}
+ catch(error:any){return {failure:{message:error.message,detail:error.fieldDiagnostic}}}
+},{fields:values,lines,contractUnit})}
+async function controls(){return page.evaluate(()=>{
+ const doc=document.querySelector('iframe')?.contentDocument||document
+ return Object.fromEntries(Array.from(doc.querySelectorAll<HTMLInputElement>('[data-field]'),e=>[e.dataset.field!,e.value]))
+})}
+
+describe('发票分栏字段定位与回读',()=>{
+ it('页面品类编码变化不阻断当前申请的草稿操作',async()=>{
+  await page.evaluate(()=>{const u=new URL(location.href);u.searchParams.set('materialCategoryCod','CHANGED');history.replaceState({},'',u)})
+  await prepare();expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+ })
+ it('品类编码相同时申请标识变化仍停止操作',async()=>{
+  await page.evaluate(()=>{const u=new URL(location.href);u.searchParams.set('reviewSupplierId','OTHER');history.replaceState({},'',u)})
+  await prepare();expect(await send()).toMatchObject({failure:{message:'当前页面申请标识与连接的申请不一致，请重新连接当前申报页'}})
+ })
+ it.each([true,false])('同一行两组标签和控件，日期提示存在 %s 时只填写各自字段',async hint=>{
+  await prepare(layout(hint));expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+ })
+ it('兼容表格四列布局',async()=>{
+  const html=`<div class="field"><label>发票号码</label>${input('发票号码')}</div><table>${pairs.map(names=>`<tr>${names.map(name=>`<td><span>*${name}：</span></td><td>${input(name)}</td>`).join('')}</tr>`).join('')}</table>`
+  await prepare(html);expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+ })
+ it('日期和年份在共享容器里时按明确的日期及年度提示区分',async()=>{
+  await prepare(`<div class="field"><label>发票号码</label>${input('发票号码')}</div><div class="form-group"><label>开票日期</label><label>开票年份</label><section>${input('开票日期')}${input('开票年份')}</section></div>`)
+  const expected=Object.fromEntries(Object.entries(fields).slice(0,3))
+  expect(await send(expected)).toEqual({data:true});expect(await controls()).toEqual(expected)
+ })
+ it('通过 label for 精确找到非相邻控件',async()=>{
+  await prepare(`<label for="invoice-number">发票号码</label><label for="invoice-date">开票日期</label><label for="invoice-year">开票年份</label><section><input id="invoice-year" data-field="开票年份"><input id="invoice-number" data-field="发票号码"><input id="invoice-date" data-field="开票日期"></section>`)
+  const expected=Object.fromEntries(Object.entries(fields).slice(0,3))
+  expect(await send(expected)).toEqual({data:true});expect(await controls()).toEqual(expected)
+ })
+ it('隐藏、aria-hidden 与 inert 的副本不参与匹配',async()=>{
+  const hidden=()=>`<div class="field"><label>开票日期</label><input data-copy="date"></div>`
+  await prepare(layout()+`<div hidden>${hidden()}</div><div aria-hidden="true">${hidden()}</div><div inert>${hidden()}</div><div style="display:none">${hidden()}</div>`)
+  expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+  expect(await page.locator('[data-copy]').evaluateAll(elements=>elements.map(e=>(e as HTMLInputElement).value))).toEqual(['','','',''])
+ })
+ it('缺少日期控件时停在该字段，并保持相邻年份为空',async()=>{
+  await prepare(layout().replace(input('开票日期'),''))
+  const result=await send()
+  expect(result.failure?.message).toMatch(/开票日期 匹配到 0 项/)
+  expect(result.failure?.detail).toMatchObject({field:'开票日期',stage:'match',candidateCount:0})
+  expect((await controls())['开票年份']).toBe('')
+ })
+ it('真实重复的日期控件仍报告歧义，保留结构诊断且不填入任意一项',async()=>{
+  await prepare(layout()+`<div class="field"><label>开票日期</label>${input('duplicate-date')}</div>`)
+  const result=await send()
+  expect(result.failure?.message).toMatch(/开票日期 匹配到 2 项/)
+  expect(result.failure?.detail).toMatchObject({field:'开票日期',stage:'match',labelCount:2,candidateCount:2})
+  const values=await controls();expect(values['开票日期']).toBe('');expect(values['duplicate-date']).toBe('');expect(values['开票年份']).toBe('')
+  expect(JSON.stringify(result.failure?.detail)).not.toContain(fields['发票号码'])
+ })
+ it('日期控件紧邻两个无提示输入时保持歧义，不默认取第一个',async()=>{
+  await prepare(layout(false).replace(input('开票日期',false),input('开票日期',false)+input('duplicate-date',false)))
+  const result=await send();expect(result.failure?.message).toMatch(/开票日期 匹配到 2 项/)
+ })
+ it('只读日期值一致时通过，不一致时保留原值并报告字段',async()=>{
+  await prepare(layout().replace(input('开票日期'),'<input data-field="开票日期" readonly value="2024-12-31">'))
+  const result=await send();expect(result.failure?.message).toMatch(/开票日期 为只读控件/)
+  expect(result.failure?.detail).toMatchObject({field:'开票日期',stage:'write',candidateCount:1})
+  expect((await controls())['开票日期']).toBe('2024-12-31')
+ })
+ it.each([false,true])('发票物资明细先激活空表格单元格再录入并回读，iframe %s',async frame=>{
+  await prepare(layout(),frame)
+  const line=Object.fromEntries(detailKeys.map((key,i)=>[key,String(i+1)]))
+  line['货物或应税劳务、服务名称']='测试物料';line['规格型号']='MODEL-1';line['单位']='台';line['税率（%）']='13'
+  expect(await send(fields,[line])).toEqual({data:true})
+  const captured=await page.evaluate(()=>((window as any).detailValues as [string,string][]))
+  expect(Object.fromEntries(captured)).toEqual(line)
+ })
+ it('已有的相同只读日期值不会阻止后续字段填写',async()=>{
+  await prepare(layout().replace(input('开票日期'),`<input data-field="开票日期" readonly value="${fields['开票日期']}">`))
+  expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+ })
+ it('iframe 发票表单、嵌套明细及所属窗口原生事件均可工作',async()=>{
+  await prepare(layout(),true);expect(await send()).toEqual({data:true});expect(await controls()).toEqual(fields)
+  expect(await page.locator('iframe').count()).toBe(1)
+  expect(await page.locator('iframe').contentFrame().locator('iframe').count()).toBe(0)
+ },20000)
+})
+
+
+const coreFields=['合同名称','产品型号','销售数量','计量单位','合同金额（万元）','业绩类型','业主单位类别']
+async function prepareReadyPage(extra=''){
+ await page.evaluate(({names,extra})=>{
+  const form=document.createElement('main')
+  form.className='el-loading-parent--relative'
+  form.innerHTML=names.map(name=>`<div class="field"><label>${name}</label><input></div>`).join('')+extra
+  document.body.prepend(form)
+ },{names:coreFields,extra})
+}
+async function pageInfo(){return page.evaluate(()=>(window as any).__nwDraftHandle({op:'info',data:{}}))}
+
+describe('进入发票新增前的合同页就绪判断',()=>{
+ it('持久保留的 loading 容器类不阻止已完成加载的表单点击发票新增',async()=>{
+  await prepareReadyPage();await prepare()
+  expect(await pageInfo()).toMatchObject({editable:true,ready:true})
+  expect(await send()).toEqual({data:true})
+  expect(await controls()).toEqual(fields)
+ })
+ it('真实合同页的 fluid-row 标签列与输入列独立时可就绪并新增发票',async()=>{
+  await page.evaluate(names=>{
+   const form=document.createElement('main')
+   form.innerHTML=names.map(name=>`<div class="fluid-row"><div><label><span>*</span>${name}：</label></div><div class="form-group"><input></div></div>`).join('')
+   document.body.prepend(form)
+  },coreFields)
+  await prepare()
+  expect(await pageInfo()).toMatchObject({ready:true,readiness:{missingFields:[],ambiguousFields:[]}})
+  expect(await send()).toEqual({data:true})
+ })
+ it.each([false,true])('可单独打开空发票窗口检查字段，再取消退出且不保存，iframe %s',async frame=>{
+  await prepareReadyPage();await prepare(layout(),frame)
+  const command=(op:string)=>page.evaluate(op=>(window as any).__nwDraftHandle({id:'invoice-fields',code:'',op,data:{}}),op)
+  expect(await command('openInvoice')).toBe(true)
+  expect(await controls()).toEqual(Object.fromEntries(Object.keys(fields).map(name=>[name,''])))
+  const diagnostic=await command('inspectInvoice')
+  expect(diagnostic.fields.every((f:any)=>!['发票代码'].includes(f.field)?f.candidateCount===1:true)).toBe(true)
+  expect(await command('cancelInvoice')).toBe(true)
+  expect(await page.getByRole('dialog').count()).toBe(0)
+  expect(await page.locator('iframe').count()).toBe(0)
+ })
+ it('合同分栏的原生下拉与单选组可以定位并回读',async()=>{
+  await page.evaluate(()=>{
+   const form=document.createElement('main')
+   form.innerHTML='<div class="fluid-row"><div><label>计量单位</label></div><div class="form-group"><select><option selected>台</option></select></div><div><label>业绩类型</label></div><div class="form-group"><label><input type="radio" name="performance" checked>销售</label></div></div>'
+   document.body.prepend(form)
+  })
+  expect(await page.evaluate(()=>(window as any).__nwDraftHandle({id:'invoice-fields',code:'',op:'readContract',data:{fields:{计量单位:'台',业绩类型:'销售'},names:{}}}))).toBe(true)
+ })
+ it.each(['<div class="el-loading-mask">加载中</div>','<div aria-busy="true"></div>'])('真实加载遮罩仍阻止就绪 %s',async extra=>{
+  await prepareReadyPage(extra)
+  expect(await pageInfo()).toMatchObject({ready:false})
+ })
+ it('存在独立加载文字时继续等待，说明文字提到加载中时正常就绪',async()=>{
+  await prepareReadyPage('<p id="loading-text">加载中...</p>')
+  expect(await pageInfo()).toMatchObject({ready:false,readiness:{loadingText:true}})
+  await page.locator('#loading-text').evaluate(e=>{e.textContent='加载中时请稍候'})
+  expect(await pageInfo()).toMatchObject({ready:true,readiness:{loadingText:false}})
+ })
+ it('隐藏的加载遮罩不阻止就绪',async()=>{
+  await prepareReadyPage('<div class="el-loading-mask" style="display:none">加载中</div>')
+  expect(await pageInfo()).toMatchObject({ready:true})
+ })
+ it('缺失核心字段时报告字段名并继续等待',async()=>{
+  await prepareReadyPage()
+  await page.getByText('产品型号',{exact:true}).evaluate(e=>e.parentElement!.remove())
+  expect(await pageInfo()).toMatchObject({ready:false,readiness:{missingFields:['产品型号']}})
+ })
+ it('重复核心字段时报告歧义并继续等待',async()=>{
+  await prepareReadyPage('<div class="field"><label>产品型号</label><input></div>')
+  expect(await pageInfo()).toMatchObject({ready:false,readiness:{ambiguousFields:['产品型号']}})
+ })
+})
+
+// C5 has a fixed header copy, an initially empty body, and one editable row at a time.
+const c5Fields=['itemName','itemSpecs','itemUnit','itemCount','itemCountUnit','itemPrice','itemAmount','itemTaxRate','itemTaxAmount','itemTotalAmount']
+const c5Labels=[...detailKeys.slice(0,4),'数量',...detailKeys.slice(4)]
+const material={'货物或应税劳务、服务名称':'*设备* 开关柜','规格型号':'KYN (A): 01','单位':'台','数量':'2','单价（不含税）':'100','金额（不含税）':'200','税率（%）':'13','税额':'26','金额（含税）':'226'}
+function c5Page(saved?:string[],secondField='itemCountUnit'){
+ const head=`<thead><tr><th></th><th>序号</th>${c5Labels.map((name,i)=>`<th data-field="${i===4?secondField:c5Fields[i]}">*${name}</th>`).join('')}</tr></thead>`
+ return `<!doctype html><meta charset="utf-8"><button id="append">添加</button><table>${head}</table><table class="c5-table-md">${head}<tbody>${saved?`<tr><td></td><td>1</td>${saved.map(v=>`<td>${v}</td>`).join('')}</tr>`:'<tr><td colspan="12">暂无数据</td></tr>'}</tbody></table><button id="finish">保存</button>
+ <script>
+ const body=document.querySelector('tbody'), keys=${JSON.stringify(c5Fields)};
+ const unpack=row=>Array.from(row.cells).slice(2).map(td=>td.querySelector('input')?.value??td.innerText);
+ document.querySelector('#append').onclick=()=>{
+  body.querySelector('[colspan]')?.parentElement.remove();
+  for(const input of body.querySelectorAll('input'))input.closest('td').textContent=input.value;
+  const row=body.insertRow();row.insertCell();row.insertCell().innerText=body.rows.length;
+  for(const key of keys)row.insertCell().innerHTML='<div class="cell table-empty"></div>';
+  row.onclick=()=>setTimeout(()=>{
+   const edit=row.cloneNode(true);
+   keys.forEach((key,i)=>edit.cells[i+2].innerHTML='<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>');
+   row.replaceWith(edit);
+  },40);
+ };
+ document.querySelector('#finish').onclick=()=>{window.top.detailValues=Array.from(body.rows,unpack);window.frameElement.remove()};
+ </script>`
+}
+async function c5Setup(html:string){
+ await context.route(detailUrl,r=>r.fulfill({contentType:'text/html',body:html}))
+ await prepare(layout(),true)
+}
+describe('发票物资明细 C5 行编辑',()=>{
+ it('空行点击后异步替换整行，连续两行的十个值都正确，且关闭明细',async()=>{
+  await c5Setup(c5Page())
+  const lines=[material,{...material,'规格型号':'另一型号','数量':'3'}]
+  expect(await send(fields,lines,'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual(lines.map(line=>c5Labels.map(k=>line[k as keyof typeof material])))
+  expect(page.frames().some(f=>f.url()===detailUrl)).toBe(false)
+ })
+ it('平台延迟加载已保存明细行时等待后完成回读，不新增行',async()=>{
+  const saved=c5Labels.map(k=>material[k as keyof typeof material])
+  const html=c5Page().replace('</script>',`setTimeout(()=>{body.querySelector('[colspan]')?.parentElement.remove();const row=body.insertRow();row.insertCell();row.insertCell().innerText='1';for(const value of ${JSON.stringify(saved)})row.insertCell().innerText=value},450);</script>`)
+  await c5Setup(html)
+  await page.evaluate(number=>{const row=document.querySelector('tbody')!.insertRow();row.insertCell().innerText=number;const edit=document.createElement('button');edit.innerText='编辑';edit.onclick=()=>document.querySelector<HTMLButtonElement>('#add')!.click();row.insertCell().append(edit)},fields['发票号码'])
+  const result=await page.evaluate(async({number,line})=>{try{return await (window as any).__nwDraftHandle({op:'verifyInvoice',id:'invoice-fields',data:{contractUnit:'台',invoice:{number,code:'',fields:{},files:{},lines:[line]}}})}catch(e:any){return e.message}},{number:fields['发票号码'],line:material})
+  expect(result).toBe(true)
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([])
+  expect(await page.locator('iframe').count()).toBe(0)
+ })
+ it.each([['面','itemCountUnit','单位换算'],['台','unknown','匹配到 2 项']])('单位或列有歧义时在新增前暂停 %s %s',async(unit,key,reason)=>{
+  await c5Setup(c5Page(undefined,key))
+  expect((await send(fields,[material],unit)).failure?.message).toContain(reason)
+  expect(await page.frame({url:detailUrl})!.locator('tbody td[colspan]').count()).toBe(1)
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([])
+ })
+ it.each([true,false])('回读保留货物名称的标点和空格，并核对第二列数量，值正确 %s',async valid=>{
+  const saved=c5Labels.map(k=>material[k as keyof typeof material]);saved[4]=valid?'2.0000':'3'
+  await c5Setup(c5Page(saved))
+  await page.evaluate(number=>{
+   const row=document.querySelector('tbody')!.insertRow();row.insertCell().innerText=number
+   const edit=document.createElement('button');edit.innerText='编辑';edit.onclick=()=>document.querySelector<HTMLButtonElement>('#add')!.click();row.insertCell().append(edit)
+  },fields['发票号码'])
+  const result=await page.evaluate(async({number,line})=>{
+   try{return await (window as any).__nwDraftHandle({op:'verifyInvoice',id:'invoice-fields',data:{contractUnit:'台',invoice:{number,code:'',fields:{},files:{},lines:[line]}}})}catch(e:any){return e.message}
+  },{number:fields['发票号码'],line:material})
+  expect(result).toEqual(valid?true:'数量 回读不一致，已暂停')
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([])
+  if(valid)expect(await page.locator('iframe').count()).toBe(0)
+ })
+})
+
+// The production C5 detail Save button commits rows without closing its shell.
+function persistentDetail(mode:'commit'|'success'|'failure'|'silent'|'delayed'|'loading'='commit'){
+ const save=`document.querySelector('#finish').onclick=()=>{
+  window.top.detailSaveCount=(window.top.detailSaveCount||0)+1;
+  window.top.closeTrace=['detail-save'];
+  const shell=window.frameElement.closest('.c5-dialog');
+  shell.querySelector('.dialog-win-close').onclick=()=>{window.top.closeTrace.push('detail-close');shell.remove()};
+  const commit=()=>{window.top.detailValues=Array.from(body.rows,unpack);for(const input of body.querySelectorAll('input'))input.closest('td').textContent=input.value;};
+  const notice=(role,text)=>{const el=document.createElement('div');el.setAttribute('role',role);el.textContent=text;document.body.append(el);};
+  const mode=${JSON.stringify(mode)};
+  if(mode==='commit')commit();
+  if(mode==='delayed')setTimeout(commit,450);
+  if(mode==='loading'){commit();const mask=document.createElement('div');mask.className='el-loading-mask';mask.textContent='加载中';document.body.append(mask);setTimeout(()=>{window.top.loadingFinished=true;mask.remove()},550)}
+  if(mode==='success')notice('status','保存成功');
+  if(mode==='failure')notice('alert','保存失败，请完善税率');
+ };`
+ return c5Page().replace("document.querySelector('#finish').onclick=()=>{window.top.detailValues=Array.from(body.rows,unpack);window.frameElement.remove()};",save)
+}
+describe('物资明细保存后关闭并衔接附件',()=>{
+ it.each(['commit','success','delayed','loading'] as const)('保存后窗口保留，收到 %s 结果后仅关闭明细',async mode=>{
+  await c5Setup(persistentDetail(mode))
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>({saves:(window as any).detailSaveCount,trace:(window as any).closeTrace}))).toEqual({saves:1,trace:['detail-save','detail-close']})
+  expect(page.frames().some(f=>f.url()===detailUrl)).toBe(false)
+  expect(page.frames().some(f=>f.url()===invoiceUrl)).toBe(true)
+  if(mode==='loading')expect(await page.evaluate(()=>(window as any).loadingFinished)).toBe(true)
+ })
+ it('同页面明细弹窗保存后保留，点击它自己的关闭按钮并保留发票弹窗',async()=>{
+  await prepare(layout())
+  await page.evaluate(()=>{
+   document.addEventListener('click',event=>{
+    if((event.target as HTMLElement).id!=='save-detail')return
+    // Override the fixture's auto-close handler before it handles the click.
+    event.stopImmediatePropagation()
+    const modal=(event.target as HTMLElement).closest('[role=dialog]')!
+    const inputs=modal.querySelectorAll<HTMLInputElement>('tbody input')
+    for(const input of inputs)input.parentElement!.textContent=input.value
+    ;(window as any).inlineSaved=true
+   },true)
+   document.addEventListener('click',event=>{
+    if((event.target as HTMLElement).id!=='edit-invoice')return
+    setTimeout(()=>{
+     const modals=document.querySelectorAll('[role=dialog]'),modal=modals[modals.length-1]
+     const close=document.createElement('button');close.setAttribute('aria-label','关闭');close.textContent='×';close.onclick=()=>{(window as any).inlineClosed=true;modal.remove()};modal.append(close)
+    },0)
+   })
+  })
+  expect(await send(fields,[material])).toEqual({data:true})
+  expect(await page.evaluate(()=>[(window as any).inlineSaved,(window as any).inlineClosed])).toEqual([true,true])
+  expect(await page.locator('[role=dialog]').count()).toBe(1)
+ })
+ it('保存失败保留明细和发票窗口，且不继续上传',async()=>{
+  await c5Setup(persistentDetail('failure'))
+  expect((await send(fields,[material],'台')).failure?.message).toContain('保存失败，请完善税率')
+  expect(page.frames().some(f=>f.url()===detailUrl)).toBe(true)
+  expect(await page.evaluate(()=>(window as any).closeTrace)).toEqual(['detail-save'])
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBe(1)
+ })
+ it('没有保存结果时保留窗口，旧成功提示不计入本次保存',async()=>{
+  const html=persistentDetail('silent').replace('<button id="finish">','<div role="status">保存成功</div><button id="finish">')
+  await c5Setup(html)
+  expect((await send(fields,[material],'台')).failure?.message).toContain('保存尚未确认')
+  expect(page.frames().some(f=>f.url()===detailUrl)).toBe(true)
+  expect(await page.evaluate(()=>(window as any).closeTrace)).toEqual(['detail-save'])
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBe(1)
+ },15000)
+ it('关闭明细后上传发票、查验截图及证明，再确定保存发票',async()=>{
+  const names=['发票附件','查验结果截图','销售方名称不一致证明材料']
+  const files=Object.fromEntries(names.map(name=>[name,[{__nwFile:true,name:name+'.pdf',type:'application/pdf',base64:'VEVTVA=='}]]))
+  await context.route(detailUrl,r=>r.fulfill({contentType:'text/html',body:persistentDetail()}))
+  await prepare(layout()+names.map(name=>'<div class="field"><label>'+name+'</label><input type="file" hidden><span class="files"></span></div>').join(''),true)
+  invoiceExtraScript=`
+   document.addEventListener('change',event=>{
+    const input=event.target;
+    if(input.type!=='file')return;
+    if(Array.from(document.querySelectorAll('iframe')).some(f=>f.src.includes('resoInfoDirRelTagList')))throw Error('明细仍打开');
+    const field=input.closest('.field'),name=field.querySelector('label').textContent;
+    field.querySelector('.files').textContent=Array.from(input.files||[],f=>f.name).join(' ');
+    window.top.closeTrace.push('upload:'+name);
+   });
+   document.addEventListener('click',event=>{
+    if(event.target.id==='confirm-invoice'){
+     window.top.closeTrace.push('invoice-confirm');
+     window.frameElement.remove();
+    }
+   });`
+  const result=await page.evaluate(async({fields,material,files})=>{
+   const uploads=Object.fromEntries(Object.entries(files).map(([name,items])=>[name,items.map(item=>new File(['TEST'],item.name,{type:item.type}))]))
+   return (window as any).__nwDraftHandle({op:'invoice',id:'invoice-fields',data:{fields,lines:[material],contractUnit:'台',files:uploads}})
+  },{fields,material,files})
+  expect(result).toBe(true)
+  expect(await page.evaluate(()=>(window as any).closeTrace)).toEqual(['detail-save','detail-close',...names.map(n=>'upload:'+n)])
+  expect(await page.evaluate(()=>(window as any).confirmCount)).toBe(0)
+  expectedConfirm=1
+  expect(await page.evaluate(()=>(window as any).__nwDraftHandle({op:'confirmInvoice',id:'invoice-fields',data:{}}))).toBe(true)
+  expect(await page.evaluate(()=>(window as any).closeTrace)).toEqual(['detail-save','detail-close',...names.map(n=>'upload:'+n),'invoice-confirm'])
+  expect(page.frames().some(f=>f.url()===invoiceUrl)).toBe(false)
+ },20000)
+})

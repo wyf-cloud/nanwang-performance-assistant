@@ -1,0 +1,6 @@
+[functions.admin-users]
+verify_jwt = false
+[functions.admin-user-action]
+verify_jwt = false
+[functions.write-operation-log]
+verify_jwt = false
