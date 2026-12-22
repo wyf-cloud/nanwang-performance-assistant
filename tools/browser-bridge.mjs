@@ -90,7 +90,11 @@ const server=http.createServer(async(req,res)=>{
  }
  const url=new URL(req.url||'/',`http://${host}:${port}`)
  if(req.method==='GET'&&url.pathname==='/health'){
-  try{await platform.refresh();sendJson(res,200,{ok:true,diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion},localOrigin)}
+  try{
+   await platform.refresh()
+   const pages=livePages()
+   sendJson(res,200,{ok:true,diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,pageCount:pages.length},localOrigin)
+  }
   catch(error){sendJson(res,503,{ok:false,error:'本机浏览器服务尚未就绪'},localOrigin)}
   return
  }

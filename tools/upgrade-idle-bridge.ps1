@@ -3,6 +3,18 @@ $ErrorActionPreference = 'Stop'
 $port = 5174
 $expectedProfile = Join-Path $env:LOCALAPPDATA 'NanwangPerformanceAssistant\chrome-profile'
 function Confirm-IdleBridge {
+    $health = $null
+    try {
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3 -MaximumRedirection 0
+    } catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -ne 404) { exit 4 }
+    }
+    if ($health) {
+        if ($health.ok -isnot [bool] -or $health.diagnosticVersion -ne 2 -or $health.pageCount -isnot [long]) { exit 4 }
+        if ($health.opened -or $health.pageCount -ne 0) { exit 3 }
+        return
+    }
+    # Older bridge releases have no health endpoint. Their status endpoint is unauthenticated.
     $status = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/browser/status" -TimeoutSec 3 -MaximumRedirection 0
     if ($status.profileDir -ne $expectedProfile) { exit 4 }
     if ($status.opened -isnot [bool] -or $status.pages -isnot [array]) { exit 4 }

@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import type {Plugin} from 'vite'
 
 const execute=promisify(execFile)
-const statusUrl='http://127.0.0.1:5174/api/browser/status'
+const healthUrl='http://127.0.0.1:5174/health'
 async function upgrade(root:string){
  // Only the fixed local migration script may retire an owned, idle outdated bridge.
  await execute('powershell.exe',['-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',join(root,'tools','upgrade-idle-bridge.ps1')],{cwd:root,windowsHide:true,timeout:20000})
@@ -15,10 +15,10 @@ async function upgrade(root:string){
  for(let i=0;i<30&&!failed&&child.exitCode===null;i++){
   await delay(300)
   try{
-   const res=await fetch(statusUrl,{redirect:'error',signal:AbortSignal.timeout(1200)})
+   const res=await fetch(healthUrl,{redirect:'error',signal:AbortSignal.timeout(1200)})
    if(res.ok){
     const status=await res.json()
-    if(status.diagnosticVersion===2&&status.helperReload===true&&typeof status.helperVersion==='string'&&status.helperVersion.length>0)return
+    if(status.ok===true&&status.diagnosticVersion===2&&status.helperReload===true&&typeof status.helperVersion==='string'&&status.helperVersion.length>0)return
    }
   }catch{/* Waiting for the new listener. */}
  }
