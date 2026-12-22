@@ -29,6 +29,11 @@ let unsubscribe: (()=>void)|undefined
 let profileGeneration=0
 let profileRequest:{userId:string,generation:number,promise:Promise<Profile|null>}|undefined
 let refreshTimer:ReturnType<typeof setInterval>|undefined
+let initializeRequest:Promise<void>|undefined
+let lifecycle=0
+let sessionRevision=0
+let intentRevision=0
+let signedOutLocally=false
 
 const isActive=computed(()=>profile.value?.status==='active')
 const isAdmin=computed(()=>isActive.value&&profile.value?.role==='admin')
@@ -63,32 +68,50 @@ async function applySession(nextSession:Session|null){
  return loadProfile(nextUser)
 }
 
-async function initialize(){
- if(initialized.value)return
+function initialize():Promise<void>{
+ if(initializeRequest)return initializeRequest
+ if(initialized.value)return Promise.resolve()
  initialized.value=true
  loading.value=true
  error.value=''
- if(!supabaseConfigured){loading.value=false;return}
- const client=requireSupabase()
- const subscription=client.auth.onAuthStateChange((_event:string,nextSession:Session|null)=>{
-  queueMicrotask(()=>{void applySession(nextSession).catch(e=>{error.value=e.message||String(e)})})
- })
- unsubscribe=()=>subscription.data.subscription.unsubscribe()
- const {data,error:sessionError}=await client.auth.getSession()
- if(sessionError)error.value=sessionError.message
- try{await applySession(data.session)}catch(e:any){error.value=e.message||String(e)}
- refreshTimer=setInterval(()=>{
-  const current=user.value
-  if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{error.value=e.message||String(e)})
- },60_000)
- loading.value=false
+ const generation=lifecycle
+ initializeRequest=(async()=>{
+  try{
+   if(!supabaseConfigured)return
+   const client=requireSupabase()
+   const subscription=client.auth.onAuthStateChange((_event:string,nextSession:Session|null)=>{
+    const revision=++sessionRevision
+    if(signedOutLocally&&nextSession)return
+    queueMicrotask(()=>{
+     if(generation!==lifecycle||revision!==sessionRevision)return
+     void applySession(nextSession).catch(e=>{if(generation===lifecycle)error.value=e.message||String(e)})
+    })
+   })
+   unsubscribe=()=>subscription.data.subscription.unsubscribe()
+   const revision=sessionRevision
+   const {data,error:sessionError}=await client.auth.getSession()
+   if(generation!==lifecycle)return
+   if(sessionError)error.value=sessionError.message
+   if(revision===sessionRevision)await applySession(data.session)
+   if(generation!==lifecycle)return
+   refreshTimer=setInterval(()=>{
+    const current=user.value
+    if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=e.message||String(e)})
+   },60_000)
+  }catch(e:any){if(generation===lifecycle)error.value=e.message||String(e)}
+  finally{if(generation===lifecycle)loading.value=false}
+ })()
+ return initializeRequest
 }
 
 async function signIn(email:string,password:string){
  const client=requireSupabase()
+ const intent=++intentRevision,generation=lifecycle
+ signedOutLocally=false
  error.value=''
  const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
  if(signInError)throw signInError
+ if(intent!==intentRevision||generation!==lifecycle)throw Error('登录状态已变化，请重新登录。')
  const nextProfile=await applySession(data.session)
  if(user.value?.id!==data.user.id)throw Error('登录状态已变化，请重新登录。')
  if(nextProfile?.status==='active'){
@@ -114,10 +137,15 @@ async function updatePassword(password:string){
 }
 
 async function signOut(){
+ signedOutLocally=true
+ intentRevision++
+ sessionRevision++
+ profileGeneration++
+ profileRequest=undefined
+ session.value=null;user.value=null;profile.value=null
  if(!supabaseConfigured)return
- const {error:signOutError}=await requireSupabase().auth.signOut()
- session.value=null;user.value=null;profile.value=null;profileGeneration++
- if(signOutError)throw signOutError
+ const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
+ if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw signOutError}
 }
 
 async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}):Promise<T>{
@@ -131,6 +159,7 @@ async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}
 export interface AdminUser extends Profile{email_confirmed_at:string|null}
 export async function adminListUsers(){return invokeAdmin<{users:AdminUser[]}>('admin-users').then(x=>x.users)}
 export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
+export async function adminResetPassword(userId:string,password:string){return invokeAdmin<{warning?:string}>('admin-user-action',{userId,action:'reset-password',password})}
 export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'delete',role?:ProfileRole){
  return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role}).then(x=>x.user)
 }
@@ -148,10 +177,11 @@ export async function writeTaskSummary(input:{libraryName:string,taskType:string
 }
 
 export function useAuth(){
- return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,writeOperationLog,writeTaskSummary}
+ return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,adminResetPassword,writeOperationLog,writeTaskSummary}
 }
 
 export function disposeAuth(){
+ lifecycle++;sessionRevision++;intentRevision++;initializeRequest=undefined;signedOutLocally=false
  unsubscribe?.();unsubscribe=undefined
  if(refreshTimer)clearInterval(refreshTimer)
  refreshTimer=undefined

@@ -4,7 +4,7 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import {FolderPlus,FolderOpen,Library,Download,ShieldCheck,ClipboardCheck,FileSpreadsheet,Layers3,ArrowRight,Play,Pause,ChevronRight,HardDrive,RefreshCw,ExternalLink,CheckCircle2,Hourglass,UploadCloud,Files,FolderTree,History,TriangleAlert,ClipboardList} from 'lucide-vue-next'
 import {version as appVersion} from '../package.json'
 import {defaults,now,tabs,stamp,title,mask,type Config,type Result} from './model'
-import {db,connect,run,eventReport,scopeKey,selectLibrary,createLibrary,recentLibrary,lastLibrary,checkSettings,batchKey,type Binding} from './runner'
+import {LocalDB,createLocalRuntime,accountDatabaseName,db as legacyDb,importLegacyLocalData,type Binding} from './runner'
 import {buildDraftJobs,type Job,type EventRow} from './jobs'
 import {log,report,totals} from './excel'
 import {type Root} from './library'
@@ -15,13 +15,16 @@ import {draftEntryStatus} from './draft-entry'
 import DraftProgressPanel from './DraftProgress.vue'
 import {createProgress,applyProgress,finishProgress,requestProgressPause,restoreProgress,DraftPauseError,type DraftProgress,type ProgressUpdate} from './draft-progress'
 import {requireDirectoryPermission,pickDirectory,validDirectoryName,isCancelled,isMissing,fromWorkerError} from './directories'
-import {disposeAuth,useAuth} from './auth/auth'
-import AuthPage from './AuthPage.vue'
+import {useAuth} from './auth/auth'
 import AdminPanel from './AdminPanel.vue'
 const nav=[{name:'资料工作台',icon:Library},{name:'数据预检',icon:ClipboardCheck},{name:'草稿录入',icon:UploadCloud},{name:'任务记录',icon:History}]
 const auth=useAuth(),adminOpen=ref(false),appStarted=ref(false),appStarting=ref(false)
 const authUser=auth.user,authProfile=auth.profile,authLoading=auth.loading,authIsActive=auth.isActive,authIsAdmin=auth.isAdmin
-const recoveryMode=ref(window.location.hash.includes('type=recovery')||window.location.search.includes('reset=1'))
+const accountId=auth.user.value!.id
+const {db,connect,run,eventReport,scopeKey,selectLibrary,createLibrary,recentLibrary,lastLibrary,checkSettings,batchKey}=createLocalRuntime(new LocalDB(accountDatabaseName(accountId)))
+const activeWorkers=new Map<Worker,(reason:Error)=>void>()
+let disposed=false
+const legacyImportAvailable=ref(false)
 const library=ref(''),page=ref(0),root=shallowRef<Root>(),config=ref<Config>(defaults())
 const out=shallowRef<Result>(),busy=ref(''),error=ref(''),tip=ref(''),restoreWarning=ref(''),record=ref(''),filter=ref(''),level=ref(''),sheet=ref(''),limit=ref(100),section=ref(''),binding=shallowRef<Binding>(),jobs=shallowRef<Job[]>([]),events=ref<EventRow[]>([]),mode=ref('录入所有合同'),running=ref(false),paused=ref(false),current=ref(''),selected=ref(''),ready=ref(false),reviewNotes=ref<Record<string,string>>({}),activeJob=ref(''),marked=ref(''),history=ref<any[]>([])
 const progress=shallowRef<DraftProgress>(),progressStorageWarning=ref(''),progressRunFilter=ref('')
@@ -41,14 +44,16 @@ function notice(s:string){tip.value=s;tipKind.value='success';error.value='';ElM
 function warnNotice(s:string){tip.value=s;tipKind.value='warning';error.value='';ElMessage.warning(s)}
 async function confirm(s:string){await ElMessageBox.confirm(s,'请核对',{confirmButtonText:'确认',cancelButtonText:'取消',closeOnClickModal:false})}
 function clear(){tipKind.value='success';out.value=undefined;current.value='';selected.value='';mode.value='录入所有合同';limit.value=100;binding.value=undefined;jobs.value=[];reviewNotes.value={};level.value=filter.value=sheet.value='';tip.value='';error.value='';ready.value=false;progress.value=undefined;progressRunFilter.value='';progressStorageWarning.value='';ownsProgress=false}
-async function act(label:string,fn:()=>Promise<void>){if(busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!isCancelled(e)){error.value=e.message||String(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
+async function act(label:string,fn:()=>Promise<void>){if(disposed||busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!disposed&&!isCancelled(e)){error.value=e.message||String(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
 async function refresh(){
+ if(disposed)return
  history.value=await db.read('audits:'+library.value)||[]
  const query=db.events.orderBy('n').reverse().filter(e=>e.library===library.value&&(!progressRunFilter.value||e.runId===progressRunFilter.value))
  events.value=await (progressRunFilter.value?query:query.limit(500)).toArray()
  if(!running.value&&!ownsProgress){try{progress.value=restoreProgress(await db.read('draft-progress:'+library.value))}catch{progressStorageWarning.value='最近一次进度读取失败，仍可查看任务流水。'}}
 }
 async function persistProgress(){
+ if(disposed)return
  if(!progress.value||!ownsProgress)return
  try{await db.keep('draft-progress:'+library.value,plain(progress.value));progressStorageWarning.value=''}
  catch{progressStorageWarning.value='本地进度暂存失败，当前实时进度继续显示。刷新后请以平台结果和任务流水为准。'}
@@ -76,6 +81,8 @@ async function useRoot(h:Root,selection?:Awaited<ReturnType<typeof selectLibrary
 function unbindPage(){binding.value=undefined;jobs.value=[];selected.value=''}
 let pollId=0
 async function refreshBrowser(){
+ if(disposed)return
+
  const id=++pollId,previous=browserState.value,next=await getBrowserStatus()
  if(id!==pollId)return
  browserState.value=next;browserError.value=''
@@ -110,6 +117,8 @@ async function startLocalApp(){
  appStarting.value=true
  try{
   appStarted.value=true
+  if(authIsAdmin.value)legacyImportAvailable.value=(await db.settings.count())===0&&(await db.events.count())===0&&((await legacyDb.settings.count())>0||(await legacyDb.events.count())>0)
+  if(disposed)return
   void refreshBrowser().catch((e:any)=>{browserError.value=e.message||String(e)})
   browserPoll=window.setInterval(()=>{if(!busy.value)void refreshBrowser().catch((e:Error)=>{browserError.value=e.message;if(!running.value)unbindPage()})},3000)
   await act('正在检查上次资料库',async()=>{
@@ -120,24 +129,46 @@ async function startLocalApp(){
   })
  }finally{appStarting.value=false}
 }
+function importOldLocalData(){void act('正在导入登录前本机记录',async()=>{
+ if(!authIsAdmin.value)throw Error('需要管理员权限')
+ const result=await importLegacyLocalData(db)
+ legacyImportAvailable.value=false
+ const recent=await recentLibrary()
+ if(disposed)return
+ record.value=recent.name
+ if(recent.root)await useRoot(recent.root)
+ notice(`已导入 ${result.settings} 项本机设置和 ${result.events} 条记录，原始数据已保留。`)
+})}
 function stopLocalApp(){
  if(browserPoll!==undefined){window.clearInterval(browserPoll);browserPoll=undefined}
  appStarted.value=false;browserState.value={opened:false,currentPageId:'',pages:[]};selectedPageId.value='';unbindPage()
 }
-watch(()=>auth.isActive.value,active=>{if(active)void startLocalApp();else stopLocalApp()})
-onMounted(()=>{void auth.initialize()})
-onBeforeUnmount(()=>{stopLocalApp();disposeAuth()})
+onMounted(()=>{void startLocalApp()})
+onBeforeUnmount(()=>{
+ disposed=true
+ paused.value=true
+ stopLocalApp()
+ for(const [worker,reject] of activeWorkers){worker.terminate();reject(new DraftPauseError())}
+ activeWorkers.clear()
+ root.value=undefined;config.value=defaults();library.value='';events.value=[];history.value=[];record.value='';adminOpen.value=false
+ clear()
+ db.close()
+})
 function worker(kind:string,result?:any,h=root.value,c=plain(config.value)){
  return new Promise<any>((resolve,reject)=>{
+  if(disposed){reject(new DraftPauseError());return}
   const w=new Worker(new URL('./worker.ts',import.meta.url),{type:'module'})
+  activeWorkers.set(w,reject)
+  const terminate=()=>{activeWorkers.delete(w);w.terminate()}
   w.onmessage=({data})=>{
    if(data.text){busy.value=data.text;return}
-   w.terminate()
+   terminate()
+   if(disposed){reject(new DraftPauseError());return}
    if(data.error)reject(fromWorkerError(data.error));else resolve(data.msg)
   }
-  w.onerror=e=>{w.terminate();reject(Error(e.message||'数据处理线程异常'))}
-  w.onmessageerror=()=>{w.terminate();reject(Error('数据处理结果读取失败，请重试'))}
-  try{w.postMessage({kind,c,root:h,result:result===undefined?undefined:plain(result)})}catch(e){w.terminate();reject(e)}
+  w.onerror=e=>{terminate();reject(Error(e.message||'数据处理线程异常'))}
+  w.onmessageerror=()=>{terminate();reject(Error('数据处理结果读取失败，请重试'))}
+  try{w.postMessage({kind,c,root:h,result:result===undefined?undefined:plain(result)})}catch(e){terminate();reject(e)}
  })
 }
 async function chooseFolder(kind:'new'|'open'|'last'){
@@ -193,7 +224,7 @@ function start(){if(blocked.value||!binding.value||!jobs.value.length)return;voi
  const runStartedAt=new Date(progress.value.startedAt).toISOString()
  await nextTick();document.querySelector('.draft-progress-panel')?.scrollIntoView({behavior:'smooth',block:'start'})
  try{
-  await run(root.value!,plain(config.value),o,b,todo,()=>paused.value,e=>{events.value.unshift(e);current.value=e.contract+' / '+e.item+' · '+e.state;busy.value=current.value},library.value,verifyOnly,updateProgress,progress.value.runId)
+  await run(root.value!,plain(config.value),o,b,todo,()=>disposed||paused.value||!auth.isActive.value||auth.user.value?.id!==accountId,e=>{events.value.unshift(e);current.value=e.contract+' / '+e.item+' · '+e.state;busy.value=current.value},library.value,verifyOnly,updateProgress,progress.value.runId)
   progress.value=finishProgress(progress.value);await persistProgress()
    const cloudSummary={libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:progress.value.status==='completed'?'completed' as const:'attention' as const,totalCount:todo.length,successCount:progress.value.jobs.filter(job=>job.status==='completed').length,failedCount:progress.value.jobs.filter(job=>job.status!=='completed').length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:progress.value.status==='completed'?undefined:'任务结束前仍有项目需要核对。'}
    void auth.writeTaskSummary(cloudSummary)
@@ -202,7 +233,7 @@ function start(){if(blocked.value||!binding.value||!jobs.value.length)return;voi
   ready.value=false
   if(progress.value&&['running','pausing'].includes(progress.value.status)){progress.value=applyProgress(progress.value,{outcome:e instanceof DraftPauseError?'paused':'attention',detail:e.message||String(e)});await persistProgress()}
    const summaryProgress=progress.value
-   void auth.writeTaskSummary({libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:e instanceof DraftPauseError?'paused':'attention',totalCount:todo.length,successCount:summaryProgress?.jobs.filter(job=>job.status==='completed').length||0,failedCount:summaryProgress?.jobs.filter(job=>job.status!=='completed').length||todo.length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:e instanceof DraftPauseError?'任务已暂停，稍后可继续。':'任务中断，部分项目需要人工核对。'})
+   if(!disposed&&auth.user.value?.id===accountId)void auth.writeTaskSummary({libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:e instanceof DraftPauseError?'paused':'attention',totalCount:todo.length,successCount:summaryProgress?.jobs.filter(job=>job.status==='completed').length||0,failedCount:summaryProgress?.jobs.filter(job=>job.status!=='completed').length||todo.length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:e instanceof DraftPauseError?'任务已暂停，稍后可继续。':'任务中断，部分项目需要人工核对。'})
    throw e
  }finally{running.value=false;await refresh()}
 
@@ -211,10 +242,7 @@ const steps=['整理合同与发票','整表预检','保存草稿']
 function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='';error.value='';window.scrollTo(0,0)}}
 </script>
 <template>
-<div v-if="authLoading" class="auth-loading">正在检查登录状态…</div>
-<AuthPage v-else-if="!authUser||recoveryMode" :recovery="recoveryMode"/>
-<section v-else-if="!authIsActive" class="account-state"><div class="account-state-card"><ShieldCheck :size="34"/><h1>账号等待管理员审核</h1><p v-if="authProfile?.status==='pending'">邮箱已验证。管理员启用账号后才能进入平台。</p><p v-else-if="authProfile?.status==='rejected'">账号申请暂未通过，请联系管理员。</p><p v-else>当前账号已被停用，请联系管理员。</p><button class="primary" @click="auth.signOut()">退出登录</button></div></section>
-<template v-else>
+<template>
 <div class="shell">
 <aside><div class="brand"><span class="mark"><Layers3 :size="25"/></span><span>南网业绩助手<small>供应商申报工作台</small></span></div>
 <nav><button v-for="(n,i) in nav" :class="{active:page===i}" @click="goto(i)"><component :is="n.icon"/><span>{{n.name}}</span><b v-if="i===1&&stats[0]">{{stats[0]}}</b></button></nav>
@@ -225,13 +253,14 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div v-if="error||busy||tip" class="banner" :class="{err:error,warn:!error&&tipKind==='warning'}"><component :is="error?TriangleAlert:busy?Hourglass:CheckCircle2"/>{{error||busy||tip}}</div>
 <div v-else-if="restoreWarning&&page===0" class="banner restore-warning" role="status"><TriangleAlert/>{{restoreWarning}}</div>
 <template v-if="page===0">
+<section v-if="authIsAdmin&&legacyImportAvailable" class="block"><h2>检测到登录前的本机记录</h2><p>当前账号使用独立存储。你可以把这台电脑原有的目录记录、配置和任务历史导入当前管理员账号，原始记录会保留。</p><button :disabled="!!busy" @click="importOldLocalData">导入登录前本机记录</button></section>
 <section class="welcome"><div><div class="mini"><FolderOpen/>{{root?'已连接本地目录':'本地资料库'}}</div><h2>{{root?root.name:'从一份标准总表开始'}}</h2><p>{{root?'保存并关闭总表，按表中填写的文件名整理附件后执行预检。':'一次创建 Excel 总表、项目文件夹样例及报告、日志、备份目录。'}}</p><div v-if="root" class="library-location"><span>当前资料库路径（已授权目录名称）</span><code>{{root.name}}</code><button class="text" @click="showLibraryLocation" :disabled="!!busy"><FolderOpen/>在系统中查看完整位置</button><small>浏览器只向网页提供已授权的目录名称</small></div><div class="row"><button class="primary" @click="pick('new')" :disabled="!!busy"><FolderPlus/>新建资料库</button><button @click="pick('open')" :disabled="!!busy"><FolderOpen/>打开已有资料库</button></div><button class="text" v-if="record&&!root" :disabled="!!busy" @click="pick('last')">重新打开 {{record}} <ArrowRight/></button></div>
 <svg class="art" viewBox="0 0 300 190" fill="none" aria-hidden="true"><g stroke="#b8d8d8" stroke-width="1"><path v-for="i in 8" :d="`M0 ${i*25}l290 -140 M${i*45} 190l-245 -123`"/></g><g stroke="#207275" stroke-width="2" stroke-linejoin="round"><path fill="#83c6ba" d="M23 68l66-32 35 11 63-29 70 38-4 70-130 60-96-48z"/><path fill="#fff" d="M57 55l95-44 66 32-96 45z"/><path fill="#f9fffe" d="M57 55v70l65 33V88z"/><path fill="#dcefeb" d="M122 88v70l96-43V43z"/><path d="M134 94l68-32m-68 43 68-32m-68 43 48-22M70 72l36 18m-36-6 29 15"/><path fill="#1a7978" d="M52 97l72 33 143-68-4 65-142 62-72-36z"/><path stroke="#e3f8ee" d="M142 146l55-25m-55 35 32-14"/><circle cx="235" cy="115" r="27" fill="#fff"/><path stroke-width="5" stroke-linecap="round" d="M223 115l9 8 15-18"/></g></svg></section>
 <ProjectDirectoryGuide :root-name="root?.name"/>
 <h3>资料准备 <span>{{config.batch}}</span></h3><section class="tools"><button v-for="[k,n,s,icon] of actions" @click="tool(k)" :disabled="!root||!!busy" :title="root?s:'先创建或打开资料库'"><span class="tile"><component :is="icon"/></span><span>{{n}}<small>{{s}}</small></span><ChevronRight/></button></section>
 <h3>申报流程</h3><section class="flow"><button v-for="(s,i) in steps" @click="goto([0,1,2][i])"><strong>{{i+1}}</strong>{{s}}<ArrowRight v-if="i!==steps.length-1"/></button></section>
 </template>
-<div v-if="root" v-show="page===0" :key="library"><ProjectWorkspace :root="root" :config="config" :library="library" :busy="busy" :run-worker="worker" @changed="clear"/></div>
+<div v-if="root" v-show="page===0" :key="library"><ProjectWorkspace :root="root" :config="config" :library="library" :busy="busy" :run-worker="worker" :database="db" :account-id="accountId" @changed="clear"/></div>
 <template v-if="page===1"><section v-if="!out" class="empty"><ClipboardList/><h2>{{root?'等待整表预检':'先打开业绩资料库'}}</h2><p>检查表头、字段格式、关联关系、金额和附件。<br>报告与日志分别保存在 02_录入结果 和 03_运行日志。</p><button @click="goto(0)">前往资料工作台<ArrowRight/></button></section>
 <template v-else><section class="result"><h2 :class="out.pass?'good':'red'">{{out.pass?'本地预检通过':'整表已暂停'}}</h2><p>{{out.time}} · {{out.rows[0].length}} 份合同 · {{out.rows[2].length}} 张发票 · {{out.rows[3].length}} 条明细 · {{out.attachments.length}} 个有效附件</p><div class="row"><button v-for="(k,i) of ['ERROR','REVIEW','WARNING']" :class="{selected:level===k}" @click="level=level===k?'':k">{{['错误','待核实','警告'][i]}} {{stats[i]}}</button><button class="text" @click="exportData(out.id+'.log',log(out))"><Download/>日志</button><button class="text" @click="report(out!).then(b=>exportData(out!.id+'.xlsx',b))">检查报告</button><button class="text" @click="tool('mark')" :disabled="!!busy||!out.issues.length">生成标注副本</button></div></section>
 <h3>检查明细 <span>{{issues.length}} 项</span></h3><div class="row filter"><input v-model="filter" placeholder="搜索编号、单元格或错误原因"><select v-model="sheet"><option value="">全部工作表</option><option v-for="s in [...new Set(out.issues.map(i=>i.sheet))]">{{s}}</option></select></div>
@@ -253,7 +282,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div class="row next"><button class="primary" :disabled="blocked" :title="entryStatus.reasons.join('；')" @click="start"><Play/>{{mode==='仅核对'?'开始核对':'开始录入'}}</button><button v-if="running" @click="pauseEntry" :disabled="paused"><Pause/>{{paused?'暂停中':'暂停'}}</button></div><DraftProgressPanel v-if="progress" :progress="progress" :live="running" :storage-warning="progressStorageWarning" @records="showProgressRecords" @reconnect="showEntryConnection"/><p v-else>{{current||'未开始'}}</p></section></template>
 <template v-if="page===3"><div class="row"><button @click="refresh"><RefreshCw/>刷新</button><button :disabled="!root||!events.length" @click="act('导出中',async()=>{await eventReport(root!,plain(events).reverse());notice('已导出最近操作流水')})">导出流水</button><button @click="act('清理中',async()=>{await confirm('清除本资料库的本机预检历史和草稿流水？保留资料库文件、续录与防重标记。');await db.events.filter(e=>e.library===library).delete();await db.settings.delete('audits:'+library);await clearSavedProgress();clear();await refresh()})" :disabled="!!busy">清空记录</button></div><h3>预检历史 <span>最近 100 次</span></h3><section class="items"><article v-for="h in history"><b :class="h.pass?'good':'red'">{{h.pass?'已通过':'未通过'}}</b>　{{h.file}}<p>{{h.time}} · 错误 {{h.counts[0]}} · 待核实 {{h.counts[1]}} · 警告 {{h.counts[2]}}</p><small>{{h.id}}</small></article><p v-if="!history.length" class="muted">还没有预检记录</p></section><h3>草稿流水</h3><div v-if="progressRunFilter" class="row"><p>正在显示所选录入任务的完整流水</p><button @click="progressRunFilter='';refresh()">查看最近全部流水</button></div><section class="items"><article v-for="e in events"><b>{{e.contract}} · {{e.item}}　{{e.state}}</b><p>{{e.time}} {{e.detail}}</p></article><p class="muted" v-if="!events.length">还没有保存草稿</p></section></template>
 </div></main></div>
-<AdminPanel v-if="adminOpen" @close="adminOpen=false"/>
+<AdminPanel v-if="adminOpen&&authIsAdmin" @close="adminOpen=false"/>
 </template>
 </template>
 

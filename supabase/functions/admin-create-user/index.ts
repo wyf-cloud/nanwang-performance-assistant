@@ -22,13 +22,12 @@ Deno.serve(async request=>{
   const {data:created,error:createError}=await client.auth.admin.createUser({email,password,email_confirm:true,user_metadata:{display_name:displayName,department:department||null}})
   if(createError||!created.user)throw createError||Error('账号创建失败')
   try{
-   const {data:profile,error:profileError}=await client.from('profiles').update({display_name:displayName,department:department||null,role,status:active?'active':'pending',approved_by:active?operator.id:null,approved_at:active?new Date().toISOString():null}).eq('id',created.user.id).select('*').single()
+   const {data:profile,error:profileError}=await client.rpc('admin_update_account',{p_operator_id:operator.id,p_user_id:created.user.id,p_action:'create',p_role:role,p_reason:'管理员直接创建账号',p_active:active}).single()
    if(profileError)throw profileError
-   const {error:logError}=await client.from('approval_logs').insert({user_id:created.user.id,operator_id:operator.id,action:'create',reason:'管理员直接创建账号'})
-   if(logError)throw logError
    return json({user:profile})
   }catch(error){
-   await client.auth.admin.deleteUser(created.user.id)
+   const {error:rollbackError}=await client.auth.admin.deleteUser(created.user.id)
+   if(rollbackError)throw Error('账号初始化失败，待启用账号清理失败，请在管理后台核对后处理。')
    throw error
   }
  }catch(error){return json({error:error instanceof Error?error.message:String(error)},400)}

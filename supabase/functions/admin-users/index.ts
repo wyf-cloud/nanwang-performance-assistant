@@ -12,8 +12,13 @@ Deno.serve(async request=>{
    profiles.push(...(data.users||[]))
    if(!data.users||data.users.length<1000)break
   }
-  const {data:rows,error:profilesError}=await client.from('profiles').select('*').order('created_at',{ascending:false})
-  if(profilesError)throw profilesError
+  const rows=[]
+  for(let offset=0;;offset+=1000){
+   const {data,error}=await client.from('profiles').select('*').order('created_at',{ascending:false}).order('id').range(offset,offset+999)
+   if(error)throw error
+   rows.push(...(data||[]))
+   if(!data||data.length<1000)break
+  }
   const confirmed=new Map(profiles.map(user=>[user.id,user.email_confirmed_at||null]))
   return json({users:(rows||[]).map(profile=>({...profile,email_confirmed_at:confirmed.get(profile.id)||null}))})
  }catch(error){return json({error:error instanceof Error?error.message:String(error)},401)}

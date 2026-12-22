@@ -10,7 +10,8 @@ function Confirm-IdleBridge {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -ne 404) { exit 4 }
     }
     if ($health) {
-        if ($health.ok -isnot [bool] -or $health.diagnosticVersion -ne 2 -or $health.pageCount -isnot [long]) { exit 4 }
+        if ($health.ok -ne $true -or $health.opened -isnot [bool] -or $health.diagnosticVersion -ne 2) { exit 4 }
+        if (($health.pageCount -isnot [int] -and $health.pageCount -isnot [long]) -or $health.pageCount -lt 0) { exit 4 }
         if ($health.opened -or $health.pageCount -ne 0) { exit 3 }
         return
     }

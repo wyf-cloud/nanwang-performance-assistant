@@ -9,3 +9,6 @@ outputs/
 !.env.example
 
 /supabase/.temp/
+
+# Assistant workspace notes
+.workbuddy/

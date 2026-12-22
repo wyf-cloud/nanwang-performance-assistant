@@ -13,11 +13,27 @@ import Excel from 'exceljs'
 import {getBrowserStatus,sendPlatformMessage} from './browser-client'
 export class LocalDB extends Dexie{
  settings!:Table<{key:string,value:any},string>;events!:Table<EventRow & {n?:number},number>
- constructor(){super('nanwang-v12');this.version(1).stores({settings:'key',events:'++n,key,time'})}
+ constructor(name='nanwang-v12'){super(name);this.version(1).stores({settings:'key',events:'++n,key,time'})}
  async read(k:string){return (await this.settings.get(k))?.value}
  async keep(key:string,value:any){await this.settings.put({key,value})}
 }
 export const db=new LocalDB()
+export type Binding={s:Info,pageId:string}
+export function accountDatabaseName(userId:string){
+ if(!/^[a-zA-Z0-9-]+$/.test(userId))throw Error('无效的本机账号标识')
+ return 'nanwang-account-'+userId
+}
+export async function importLegacyLocalData(target:LocalDB,source=db){
+ if(target.name===source.name)throw Error('请选择独立的账号数据库')
+ const [settings,events]=await source.transaction('r',source.settings,source.events,async()=>Promise.all([source.settings.toArray(),source.events.toArray()]))
+ await target.transaction('rw',target.settings,target.events,async()=>{
+  if(await target.settings.count()||await target.events.count())throw Error('当前账号已有本机记录，保留现有数据并停止导入')
+  if(settings.length)await target.settings.bulkAdd(settings)
+  if(events.length)await target.events.bulkAdd(events)
+ })
+ return {settings:settings.length,events:events.length}
+}
+export function createLocalRuntime(db:LocalDB){
 // Read handles one at a time. An unreadable old handle must not block a new library.
 async function librarySelection(h:Root){
  const keys=await db.settings.where('key').startsWith('handle:').primaryKeys()
@@ -36,7 +52,7 @@ async function rememberLibrary(h:Root,id:string){
   await db.keep('root',h)
  })
 }
-export async function selectLibrary(h:Root){
+async function selectLibrary(h:Root){
  return navigator.locks.request('nw-libraries',async()=>{
   await probeDirectory(h)
   const selected=await librarySelection(h)
@@ -44,7 +60,7 @@ export async function selectLibrary(h:Root){
   return selected
  })
 }
-export async function createLibrary(parent:Root,name:string,initialize:(h:Root,c:Config)=>Promise<unknown>){
+async function createLibrary(parent:Root,name:string,initialize:(h:Root,c:Config)=>Promise<unknown>){
  return navigator.locks.request('nw-libraries',async()=>{
   const root=await emptyDirectory(parent,name)
   const selected=await librarySelection(root)
@@ -62,7 +78,7 @@ export async function createLibrary(parent:Root,name:string,initialize:(h:Root,c
   return {root,...selected}
  })
 }
-export async function recentLibrary(requestAccess=false){
+async function recentLibrary(requestAccess=false){
  return navigator.locks.request('nw-libraries',async()=>{
   let root:Root|undefined
   try{
@@ -82,31 +98,31 @@ export async function recentLibrary(requestAccess=false){
   }
  })
 }
-export async function lastLibrary(){
+async function lastLibrary(){
  const {root}=await recentLibrary(true)
  if(root)return root
  throw new DOMException('最近使用的资料库已失效，请选择“打开已有资料库”重新定位','NotFoundError')
 }
-export async function checkSettings(id:string,c:Config){
+async function checkSettings(id:string,c:Config){
  if(!id||configKey(await db.read('config:'+id)||defaults())!==configKey(c))throw Error('资料库规则已变化，请重新打开资料库并预检')
 }
-export const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,out.attachments.map(f=>[f.path,f.hash])]))
+const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,out.attachments.map(f=>[f.path,f.hash])]))
 function legacyGuardKey(b:Binding,j:Job,v?:Invoice){
  // Keep duplicate protection even after a library switch or renumbering.
  return 'guard:'+digest(JSON.stringify([b.s.id,b.s.code,j.category,j.name,v?.code,v?.number]))
 }
-export function guardKey(b:Binding,j:Job,v?:Invoice){
+function guardKey(b:Binding,j:Job,v?:Invoice){
  // Keep invoice-number protection independent of contract corrections.
  const key=contractKey(j.fields)
  return v||!key?legacyGuardKey(b,j,v):'guard:'+digest(JSON.stringify([b.s.id,b.s.code,j.category,j.name,key]))
 }
 const categories=Object.keys(units)
-export async function send(pageId:string,op:string,data:any={},info?:Info){
+async function send(pageId:string,op:string,data:any={},info?:Info){
  const res=await sendPlatformMessage(pageId,op,data,{id:info?.id,code:info?.code})
  if(!res)throw Error('页面未回应，请先核对保存结果')
  return res.data
 }
-export async function connect(requestedPageId?:string){
+async function connect(requestedPageId?:string){
  const browser=await getBrowserStatus()
  const platformPages=browser.pages.filter(p=>{try{return ['www.bidding.csg.cn','bidding.csg.cn'].includes(new URL(p.url).hostname)}catch{return false}})
  const pageId=requestedPageId||(platformPages.some(p=>p.id===browser.currentPageId)?browser.currentPageId:undefined)||platformPages.find(p=>p.current)?.id||platformPages[0]?.id
@@ -120,11 +136,10 @@ export async function connect(requestedPageId?:string){
  // Bind operations to the application id. Category codes are informational only.
  return {s,pageId}
 }
-export type Binding=Awaited<ReturnType<typeof connect>>
-export const scopeKey=(b:Binding,c:Config)=>digest(JSON.stringify([b.s.id,b.s.code,b.s.category,c.batch,c.supplier]))
-export async function eventReport(root:Root,events:EventRow[]){const w=new Excel.Workbook();for(const [name,arr] of [['录入流水',events],['待核实',events.filter(x=>x.state==='暂停待核实')]] as const){const s=grid(w,name,['时间','合同ID','关联编号','进度','说明']);s.getColumn(1).width=26;s.getColumn(5).width=66;arr.forEach(e=>s.addRow([e.time,e.contract,e.item,e.state,e.detail]))}
+const scopeKey=(b:Binding,c:Config)=>digest(JSON.stringify([b.s.id,b.s.code,b.s.category,c.batch,c.supplier]))
+async function eventReport(root:Root,events:EventRow[]){const w=new Excel.Workbook();for(const [name,arr] of [['录入流水',events],['待核实',events.filter(x=>x.state==='暂停待核实')]] as const){const s=grid(w,name,['时间','合同ID','关联编号','进度','说明']);s.getColumn(1).width=26;s.getColumn(5).width=66;arr.forEach(e=>s.addRow([e.time,e.contract,e.item,e.state,e.detail]))}
  const id=stamp();await write(root,reports+'/录入报告/录入结果_'+id+'.xlsx',await output(w));await write(root,logs+'/平台录入日志/录入_'+id+'.log','\ufeff'+events.map(x=>[x.time,x.contract,x.item,x.state,x.detail].join(' | ')).join('\r\n'))}
-export async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=>boolean,onEvent:(e:EventRow)=>void,library:string,verifyOnly:boolean,onProgress?:ProgressSink,runId?:string){
+async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=>boolean,onEvent:(e:EventRow)=>void,library:string,verifyOnly:boolean,onProgress?:ProgressSink,runId?:string){
  const choices=mappedChoices(c,b.s.category),key=scopeKey(b,c),batch=batchKey(out);let current=b.pageId;const rows:EventRow[]=[]
  const port:Port={progress:onProgress,async previouslySeen(j,v){
   const id=guardKey(b,j,v)
@@ -168,3 +183,8 @@ export async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],pau
    if(failure)throw failure
   })
 }
+
+ return {db,selectLibrary,createLibrary,recentLibrary,lastLibrary,checkSettings,batchKey,guardKey,send,connect,scopeKey,eventReport,run}
+}
+// Legacy API stays available for migration tools and existing isolated tests.
+export const {selectLibrary,createLibrary,recentLibrary,lastLibrary,checkSettings,batchKey,guardKey,send,connect,scopeKey,eventReport,run}=createLocalRuntime(db)

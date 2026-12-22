@@ -2,8 +2,8 @@
 import {computed,onUnmounted,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {BrainCircuit,RefreshCw,FolderSearch,ScanLine,KeyRound,LoaderCircle,Check,TriangleAlert,X} from 'lucide-vue-next'
-import {db} from './runner'
-import {apiKeyStorageName,loadSavedApiKey,saveApiKey} from './ai-credentials'
+import {db as legacyDb,type LocalDB} from './runner'
+import {apiKeyStorageName,accountApiKeyStorageName,loadSavedApiKey,saveApiKey} from './ai-credentials'
 import type {Root} from './library'
 import type {Config} from './model'
 import {classifyRecognition,DEFAULT_AI_MODEL,listAIModels,testAIConnection,parseTargetModels,recognizeDocuments,type Recognition} from './ai'
@@ -12,9 +12,11 @@ import RecognitionList from './RecognitionList.vue'
 import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
 
-const props=defineProps<{root?:Root;config:Config;library:string;busy:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
+const props=defineProps<{root?:Root;config:Config;library:string;busy:string;database?:LocalDB;accountId?:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
 const emit=defineEmits<{changed:[]}>()
-const savedCredential=loadSavedApiKey(),keyStorageError=ref(savedCredential.error)
+const db=props.database||legacyDb
+const credentialName=props.accountId?accountApiKeyStorageName(props.accountId):apiKeyStorageName
+const savedCredential=loadSavedApiKey(undefined,credentialName),keyStorageError=ref(savedCredential.error)
 const scan=ref<ProjectScan>(),scanError=ref(''),model=ref(DEFAULT_AI_MODEL),models=ref<string[]>([DEFAULT_AI_MODEL]),apiKey=ref(savedCredential.value),targetText=ref(''),autoRenameDuplicates=ref(true),duplicateNamePosition=ref<'suffix'|'prefix'>('suffix'),selectedPaths=ref<string[]>([]),records=ref<Recognition[]>([]),acceptedPaths=ref<string[]>([]),status=ref(''),localError=ref(''),loading=ref(false),connected=ref(false),retryingPath=ref('')
 let controller:AbortController|undefined,saveTimer:number|undefined
 const selectedPathSet=computed(()=>new Set(selectedPaths.value))
@@ -38,11 +40,11 @@ watch([model,targetText,autoRenameDuplicates,duplicateNamePosition],saveSettings
 watch(targetText,()=>{if(records.value.length){records.value=records.value.map(r=>classifyRecognition(r,parseTargetModels(targetText.value),props.config));acceptedPaths.value=[]}})
 watch(apiKey,()=>{connected.value=false})
 function persistApiKey(event:Event){
- keyStorageError.value=saveApiKey((event.target as HTMLInputElement).value).error
+ keyStorageError.value=saveApiKey((event.target as HTMLInputElement).value,undefined,credentialName).error
 }
 function reloadSavedApiKey(event:StorageEvent){
- if(event.storageArea!==window.localStorage||event.key!==apiKeyStorageName&&event.key!==null)return
- const saved=loadSavedApiKey()
+ if(event.storageArea!==window.localStorage||event.key!==credentialName&&event.key!==null)return
+ const saved=loadSavedApiKey(undefined,credentialName)
  apiKey.value=saved.value;keyStorageError.value=saved.error
 }
 window.addEventListener('storage',reloadSavedApiKey)
