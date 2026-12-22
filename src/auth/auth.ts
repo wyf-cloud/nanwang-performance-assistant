@@ -17,6 +17,8 @@ export interface Profile{
  created_at:string
  updated_at:string
  last_login_at:string|null
+ access_starts_at:string|null
+ access_expires_at:string|null
 }
 
 const user=shallowRef<User|null>(null)
@@ -35,7 +37,9 @@ let sessionRevision=0
 let intentRevision=0
 let signedOutLocally=false
 
-const isActive=computed(()=>profile.value?.status==='active')
+export function profileAccessAllowed(value:Pick<Profile,'status'|'access_starts_at'|'access_expires_at'>|null|undefined,now=Date.now()){return value?.status==='active'&&(!value.access_starts_at||new Date(value.access_starts_at).getTime()<=now)&&(!value.access_expires_at||new Date(value.access_expires_at).getTime()>now)}
+const accessClock=ref(Date.now())
+const isActive=computed(()=>profileAccessAllowed(profile.value,accessClock.value))
 const isAdmin=computed(()=>isActive.value&&profile.value?.role==='admin')
 
 async function loadProfile(nextUser=user.value,preserveOnError=false){
@@ -78,6 +82,7 @@ function initialize():Promise<void>{
  initializeRequest=(async()=>{
   try{
    if(!supabaseConfigured)return
+   accessClock.value=Date.now()
    const client=requireSupabase()
    const subscription=client.auth.onAuthStateChange((_event:string,nextSession:Session|null)=>{
     const revision=++sessionRevision
@@ -94,10 +99,13 @@ function initialize():Promise<void>{
    if(sessionError)error.value=userErrorMessage(sessionError)
    if(revision===sessionRevision)await applySession(data.session)
    if(generation!==lifecycle)return
+   let ticks=0
    refreshTimer=setInterval(()=>{
+    accessClock.value=Date.now()
+    ticks++
     const current=user.value
-    if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
-   },60_000)
+    if(ticks%4===0&&document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
+   },15_000)
   }catch(e:any){if(generation===lifecycle)error.value=userErrorMessage(e)}
   finally{if(generation===lifecycle)loading.value=false}
  })()
@@ -166,10 +174,10 @@ async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}
 
 export interface AdminUser extends Profile{email_confirmed_at:string|null}
 export async function adminListUsers(){return invokeAdmin<{users:AdminUser[]}>('admin-users').then(x=>x.users)}
-export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
+export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean,accessStartsAt?:string|null,accessExpiresAt?:string|null}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
 export async function adminResetPassword(userId:string,password:string){return invokeAdmin<{warning?:string}>('admin-user-action',{userId,action:'reset-password',password})}
-export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'delete',role?:ProfileRole){
- return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role}).then(x=>x.user)
+export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'delete',role?:ProfileRole,validity?:{accessStartsAt:string|null,accessExpiresAt:string|null}){
+ return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role,...validity}).then(x=>x.user)
 }
 
 export async function writeOperationLog(action:string,metadata:Record<string,unknown>={},libraryName?:string,taskId?:string){
@@ -185,7 +193,7 @@ export async function writeTaskSummary(input:{libraryName:string,taskType:string
 }
 
 export function useAuth(){
- return {user,session,profile,loading,initialized,error,isActive,isAdmin,initialize,signIn,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,adminResetPassword,writeOperationLog,writeTaskSummary}
+ return {user,session,profile,loading,initialized,error,isActive,isAdmin,accessClock,initialize,signIn,resetPassword,updatePassword,signOut,adminListUsers,adminCreateUser,adminUserAction,adminResetPassword,writeOperationLog,writeTaskSummary}
 }
 
 export function disposeAuth(){

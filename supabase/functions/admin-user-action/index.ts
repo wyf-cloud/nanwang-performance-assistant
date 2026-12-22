@@ -1,21 +1,30 @@
 import {requireAdmin} from '../_shared/auth.ts'
 import {corsHeaders,json} from '../_shared/http.ts'
 
-type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'delete'|'reset-password'
-const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password'])
+type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'delete'|'reset-password'
+const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password','set-validity'])
 const roles=new Set(['user','reviewer','admin'])
 
 Deno.serve(async request=>{
  if(request.method==='OPTIONS')return new Response('ok',{headers:corsHeaders})
  try{
   const {client,user:operator}=await requireAdmin(request)
-  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown}
+  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown,accessStartsAt?:unknown,accessExpiresAt?:unknown}
   const userId=typeof body.userId==='string'?body.userId:''
   const action=typeof body.action==='string'?body.action as Action:''
   const reason=typeof body.reason==='string'?body.reason.trim():null
   if(!userId||!actions.has(action))throw Error('无效的用户或操作')
   if(userId===operator.id&&['disable','reject','delete'].includes(action))throw Error('管理员不能停用自己的账号')
   if(userId===operator.id&&action==='set-role'&&body.role!=='admin')throw Error('管理员不能降低自己的权限')
+  if(action==='set-validity'){
+   const parseDate=(value:unknown)=>value===null||value===''?null:typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():undefined
+   const accessStartsAt=parseDate(body.accessStartsAt),accessExpiresAt=parseDate(body.accessExpiresAt)
+   if(accessStartsAt===undefined||accessExpiresAt===undefined)throw Error('账号使用期限格式无效')
+   if(accessStartsAt&&accessExpiresAt&&Date.parse(accessStartsAt)>=Date.parse(accessExpiresAt))throw Error('到期时间必须晚于开始时间')
+   const {data:user,error:updateError}=await client.rpc('admin_set_account_validity',{p_operator_id:operator.id,p_user_id:userId,p_access_starts_at:accessStartsAt,p_access_expires_at:accessExpiresAt}).single()
+   if(updateError)throw updateError
+   return json({user})
+  }
   if(action==='reset-password'){
    const password=typeof body.password==='string'?body.password:''
    if(password.length<8)throw Error('密码至少 8 位')
@@ -31,5 +40,5 @@ Deno.serve(async request=>{
   const {data,error}=await client.rpc('admin_update_account',{p_operator_id:operator.id,p_user_id:userId,p_action:action,p_role:typeof body.role==='string'?body.role:null,p_reason:reason}).single()
   if(error)throw error
   return json({user:data})
- }catch(error){return json({error:error instanceof Error?error.message:String(error)},400)}
+ }catch(error){return json({error:error instanceof Error?error.message:'账号操作失败，请稍后重试。'},400)}
 })

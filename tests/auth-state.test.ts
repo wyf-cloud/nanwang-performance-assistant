@@ -131,3 +131,20 @@ describe('localized platform errors',()=>{
   expect(authErrorMessage(new Error('opaque SDK failure'))).toBe('操作失败，请稍后重试。')
  })
 })
+
+describe('account access windows',()=>{
+ it('permits only active accounts inside configured start and expiry times',async()=>{
+  const {profileAccessAllowed}=await import('../src/auth/auth')
+  const start=Date.parse('2026-12-23T10:00:00.000Z'),end=Date.parse('2026-12-24T10:00:00.000Z')
+  const account={status:'active',access_starts_at:new Date(start).toISOString(),access_expires_at:new Date(end).toISOString()} as const
+  expect(profileAccessAllowed(account,start-1)).toBe(false)
+  expect(profileAccessAllowed(account,start)).toBe(true)
+  expect(profileAccessAllowed(account,end-1)).toBe(true)
+  expect(profileAccessAllowed(account,end)).toBe(false)
+  expect(profileAccessAllowed({...account,status:'disabled'},start)).toBe(false)
+ })
+ it('treats empty start and expiry as unlimited duration for active accounts',async()=>{
+  const {profileAccessAllowed}=await import('../src/auth/auth')
+  expect(profileAccessAllowed({status:'active',access_starts_at:null,access_expires_at:null},0)).toBe(true)
+ })
+})

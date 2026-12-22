@@ -11,7 +11,8 @@ export async function requireAdmin(request:Request){
  const client=adminClient()
  const {data,error}=await client.auth.getUser(token)
  if(error||!data.user)throw Error('Invalid session')
- const {data:profile,error:profileError}=await client.from('profiles').select('id,role,status').eq('id',data.user.id).single()
- if(profileError||profile?.role!=='admin'||profile.status!=='active')throw Error('Admin permission required')
+ const {data:profile,error:profileError}=await client.from('profiles').select('id,role,status,access_starts_at,access_expires_at').eq('id',data.user.id).single()
+ const now=Date.now()
+ if(profileError||profile?.role!=='admin'||profile.status!=='active'||(profile.access_starts_at&&new Date(profile.access_starts_at).getTime()>now)||(profile.access_expires_at&&new Date(profile.access_expires_at).getTime()<=now))throw Error('当前账号没有管理员权限或管理员账号已过有效期')
  return {client,user:data.user}
 }
