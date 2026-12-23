@@ -424,3 +424,21 @@ node tools/browser-bridge.mjs
 执行 `npm test` 验证项目根目录的单元和集成测试。测试范围固定为 `tests/`，原有交付副本和归档目录保持不变。
 
 执行 `npm run build` 验证类型检查和生产构建，再执行 `node tools/connector-ui-qa.mjs` 验证连接状态界面。浏览器验收采用临时会话与模拟接口，所有网络请求均由测试拦截，不调用真实账号或本机服务。结果与桌面、窄屏截图保存在 `artifacts/connector-ui-qa/`。
+
+## Windows 连接器安装包
+
+在 Windows x64 开发机上执行 `npm run build:connector`。需要已安装 Inno Setup 6，并准备包含 LICENSE 的官方 Node.js x64 运行时。构建器优先使用本机 `node-v24.22.1` 目录，也支持设置 `CONNECTOR_NODE_EXE`。可以通过 `ISCC_PATH` 指定 Inno Setup 编译器。
+
+构建会预编译表单脚本，打包现有桥接服务、Node.js 和 Playwright，并只从本机配置中提取 Supabase 项目地址与 publishable/anon 公开密钥。安装包不包含登录密码、管理密钥、业务文件及整个开发目录。输出文件位于 `outputs/installer/`，其中包含安装程序、SHA-256 校验文件、使用说明和构建清单。
+
+安装仅作用于当前 Windows 用户，默认安装在 `%LOCALAPPDATA%\Programs\NanwangConnector`。安装向导提供登录 Windows 自动启动选项。此版本运行时会保留一个可最小化的连接器窗口，关闭窗口会断开本机连接。安装完成后从开始菜单打开“南网连接器”，然后打开平台网页，无需运行旧版 bat。电脑需已安装 Chrome 或 Edge。
+
+此版本安装程序未签名，Windows 可能显示未知发布者或 SmartScreen 提示。组织管理策略可能限制未签名软件运行。更新采用关闭连接器后手动覆盖安装的方式。卸载会移除程序、启动快捷方式及卸载入口，保留用户资料库、浏览器配置及日志。安装和卸载不会修改 Supabase 数据。
+
+先执行以下命令验证生成的运行文件。验证会使用随机本机端口和模拟 Supabase，检查来源限制、登录校验及连接器版本，不登录业务系统。
+
+```powershell
+node tools/connector/verify-payload.mjs --payload "构建清单中的 payload 目录"
+```
+
+安装后的目录也可以用相同命令验证。安装和卸载验收记录保存在 `outputs/installer/`。安装器源码位于 `tools/connector/`。

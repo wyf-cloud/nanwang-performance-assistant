@@ -1,0 +1,77 @@
+import path from 'node:path'
+import os from 'node:os'
+import {fileURLToPath} from 'node:url'
+import {existsSync} from 'node:fs'
+import {mkdir, copyFile, cp, readFile, writeFile} from 'node:fs/promises'
+import {spawnSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {buildPageHelper} from '../platform-messenger.mjs'
+import {readLocalSupabaseConfig} from '../bridge-auth.mjs'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+const output = path.join(root, 'outputs', 'installer')
+const stage = path.join(root, 'outputs', 'connector-build', 'payload-' + Date.now())
+const app = path.join(stage, 'app')
+const runtime = path.join(stage, 'runtime')
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {cwd: root, encoding: 'utf8', ...options})
+  if (result.stdout) process.stdout.write(result.stdout)
+  if (result.stderr) process.stderr.write(result.stderr)
+  if (result.error) throw result.error
+  if (result.status !== 0) throw Error('构建步骤失败，退出码 ' + result.status)
+  return result
+}
+if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('请在 Windows x64 上运行安装包构建。')
+const iscc = process.env.ISCC_PATH || path.join(process.env.LOCALAPPDATA, 'Programs', 'Inno Setup 6', 'ISCC.exe')
+const c = readLocalSupabaseConfig(root)
+if (!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(c.supabaseUrl)) throw Error('请配置有效的 Supabase 项目地址。')
+let isPublic = /^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey)
+if (!isPublic && c.publishableKey.split('.').length === 3) {
+  try { isPublic = JSON.parse(Buffer.from(c.publishableKey.split('.')[1], 'base64url')).role === 'anon' } catch {}
+}
+if (!isPublic) throw Error('安装包只接受 Supabase 公开访问密钥。')
+if (!existsSync(iscc)) throw Error('请安装 Inno Setup 6 或设置 ISCC_PATH。')
+const preferredNode = path.join(process.env.LOCALAPPDATA, 'Programs', 'node-v24.22.1', 'node.exe')
+const node = process.env.CONNECTOR_NODE_EXE || (existsSync(preferredNode) ? preferredNode : process.execPath)
+const nodeRoot = path.dirname(node)
+const license = path.join(nodeRoot, 'LICENSE')
+if (!existsSync(license)) throw Error('缺少 Node.js 随附 LICENSE，请设置 CONNECTOR_NODE_EXE 指向包含 LICENSE 的官方运行时。')
+const nodeVersion = spawnSync(node, ['--version'], {encoding: 'utf8'}).stdout.trim()
+console.log('构建连接器 ' + pkg.version + '，运行时 ' + nodeVersion)
+await mkdir(path.join(app, 'tools'), {recursive: true})
+await mkdir(runtime, {recursive: true})
+await mkdir(output, {recursive: true})
+await copyFile(node, path.join(runtime, 'node.exe'))
+await copyFile(license, path.join(runtime, 'LICENSE'))
+const files = ['browser-bridge.mjs', 'bridge-auth.mjs', 'platform-messenger.mjs', 'runtime-log.mjs', 'connector-metadata.mjs']
+for (const file of files) await copyFile(path.join(root, 'tools', file), path.join(app, 'tools', file))
+await copyFile(path.join(root, 'tools', 'connector', 'connector.mjs'), path.join(app, 'tools', 'connector.mjs'))
+await writeFile(path.join(app, 'package.json'), JSON.stringify({name: 'nanwang-connector-runtime', version: pkg.version, private: true, type: 'module'}, null, 2) + '\n')
+await writeFile(path.join(app, '.env.local'), 'VITE_SUPABASE_URL=' + c.supabaseUrl + '\nVITE_SUPABASE_PUBLISHABLE_KEY=' + c.publishableKey + '\n')
+const helper = await buildPageHelper()
+await writeFile(path.join(app, 'page-helper.js'), helper)
+const dependencies = {}
+for (const name of ['playwright', 'playwright-core']) {
+  await cp(path.join(root, 'node_modules', name), path.join(app, 'node_modules', name), {recursive: true, dereference: true})
+  dependencies[name] = JSON.parse(await readFile(path.join(root, 'node_modules', name, 'package.json'), 'utf8')).version
+}
+const manifest = {
+  product: 'nanwang-connector', version: pkg.version, platform: 'win32-x64',
+  nodeVersion, dependencies, helperSha256: createHash('sha256').update(helper).digest('hex'),
+  website: 'https://wyf-cloud.github.io/nanwang-performance-assistant/',
+  supabaseUrl: c.supabaseUrl, builtAt: new Date().toISOString(), signed: false,
+  launchMode: 'visible-minimized-console', updateMode: 'manual-reinstall',
+}
+await writeFile(path.join(app, 'connector-manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+const instructions = `南网业绩助手连接器 ${pkg.version}\r\n\r\n适用 Windows 10/11 64 位，电脑需已安装 Chrome 或 Edge。Node.js 运行环境已包含在安装包中。\r\n\r\n一、安装与使用\r\n双击安装程序，按提示完成安装。安装仅作用于当前 Windows 用户，无需管理员权限。默认勾选“登录 Windows 后自动启动连接器”，可在安装时取消。\r\n运行连接器后会显示一个窗口，可最小化，请保留该窗口。关闭窗口会断开本机连接。无需再运行旧版 bat 脚本。\r\n平台网址 https://wyf-cloud.github.io/nanwang-performance-assistant/\r\n使用管理员分配的账号登录平台，在浏览器询问访问本地网络时允许该网站连接本机服务。点击平台中的按钮后才会打开南网专用浏览器。\r\n\r\n二、证书与提示\r\n本安装包未做数字签名。Windows 可能显示“未知发布者”或 SmartScreen 提示。请确认安装文件来源。组织策略可能限制未签名程序运行，此限制需要由电脑管理员处理。\r\n\r\n三、旧版服务与端口\r\n连接器默认使用本机 127.0.0.1:5174。如果出现端口占用提示，请检查是否已运行连接器或旧版启动脚本，保留一个服务窗口即可。安装程序不会终止其它 Node.js 服务。\r\n安装前如已运行旧版 bat，请保存正在处理的任务，再自行关闭旧版服务窗口，然后从开始菜单打开“南网连接器”。\r\n\r\n四、数据与卸载\r\n账号和使用期限继续由 Supabase 校验。本地服务仅监听本机地址，允许平台网页来源，业务接口仍要求有效登录。安装包只包含公开连接配置，没有管理员密码或 Supabase 管理密钥。\r\n合同、发票、资料库、浏览器配置及日志保存在原位置。卸载只移除程序和本程序创建的快捷方式，不删除这些资料。\r\n卸载前请保存任务并关闭连接器窗口，然后在 Windows“设置 — 应用”中卸载“南网业绩助手连接器”。\r\n运行日志位于 %LOCALAPPDATA%\\NanwangPerformanceAssistant\\logs。连接器启动诊断会显示在连接器窗口。\r\n\r\n五、更新\r\n此版本使用手动覆盖安装更新。请先关闭连接器窗口，再安装新的安装包。不会自动下载或执行更新。\r\n\r\n第三方组件包括 Node.js、Playwright 及其随附依赖。许可证与第三方声明随安装目录内对应组件分发。\r\n`
+await writeFile(path.join(stage, '安装说明.txt'), '\ufeff' + instructions)
+run(iscc, ['/Qp', '/DPayloadDir=' + stage, '/DOutputDir=' + output, '/DAppVersion=' + pkg.version, path.join(root, 'tools', 'connector', 'installer.iss')])
+const installer = path.join(output, `NanwangConnector-${pkg.version}-Setup-x64.exe`)
+const data = await readFile(installer)
+if (data.subarray(0, 2).toString() !== 'MZ') throw Error('安装文件格式校验失败。')
+const report = {installer, payload: stage, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), ...manifest}
+await writeFile(path.join(output, 'build-result.json'), JSON.stringify(report, null, 2) + '\n')
+await writeFile(installer + '.sha256', report.sha256 + '  ' + path.basename(installer) + '\n')
+await copyFile(path.join(stage, '安装说明.txt'), path.join(output, '安装说明.txt'))
+console.log(JSON.stringify(report, null, 2))

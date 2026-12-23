@@ -16,7 +16,8 @@
     "test:unit-selection": "node tools/unit-selection-qa.mjs",
     "test:recognition": "node tools/recognition-qa.mjs",
     "test:contract-review": "node tools/contract-review-qa.mjs",
-    "draft-entry-qa": "node tools/draft-entry-qa.mjs"
+    "draft-entry-qa": "node tools/draft-entry-qa.mjs",
+    "build:connector": "node tools/connector/build-installer.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.5.0",
