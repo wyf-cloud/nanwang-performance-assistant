@@ -29,7 +29,7 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     try { user = await authResponse.json() } catch { throw failure(503, 'Supabase 返回了无效的登录信息。') }
     if (!user || typeof user.id !== 'string' || !user.id) throw failure(401, '登录已失效，请重新登录。')
 
-    const query = new URLSearchParams({select: 'id,status', id: `eq.${user.id}`})
+    const query = new URLSearchParams({select: 'id,status,access_starts_at,access_expires_at', id: `eq.${user.id}`})
     let profileResponse
     try {
       profileResponse = await fetchImpl(`${baseUrl}/rest/v1/profiles?${query}`, {headers, cache: 'no-store', signal: AbortSignal.timeout(10000)})
@@ -42,6 +42,11 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     try { profiles = await profileResponse.json() } catch { throw failure(503, 'Supabase 返回了无效的账号状态。') }
     const profile = Array.isArray(profiles) ? profiles.find(row => row?.id === user.id) : null
     if (profile?.status !== 'active') throw failure(403, '此账号当前未启用，无法操作南网浏览器。')
+    const now = Date.now()
+    const starts = profile.access_starts_at ? Date.parse(profile.access_starts_at) : null
+    const expires = profile.access_expires_at ? Date.parse(profile.access_expires_at) : null
+    if (starts !== null && (!Number.isFinite(starts) || now < starts)) throw failure(403, '此账号尚未到开始使用时间。')
+    if (expires !== null && (!Number.isFinite(expires) || now >= expires)) throw failure(403, '此账号使用期限已到，请联系管理员续期。')
     return user
   }
 }

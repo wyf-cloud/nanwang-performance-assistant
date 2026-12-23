@@ -158,3 +158,29 @@ it('普通业务异常保留结构状态并保持单次执行',async()=>{
  await expect(bridge.message({op:'invoice'})).rejects.toMatchObject({message:'等待发票窗口关闭',uiDiagnostic:{stage:'invoice',dialogCount:1,invoiceFrames:1,detailFrames:0,loadingCount:0}})
  expect(realm.window.calls-before).toBe(1)
 })
+
+
+describe('连接器预打包表单程序',()=>{
+ it('读取预打包程序时不需要存在 TypeScript 源码，更新文件后可读取新内容',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'nw-prebuilt-helper-'))
+  try{
+   const helperFile=path.join(directory,'page-helper.js')
+   await writeFile(helperFile,'window.__nwDraftHandle=async()=>"first"')
+   const load=createPageHelperLoader(path.join(directory,'source-not-installed.ts'),{helperFile})
+   expect(await load()).toContain('first')
+   await writeFile(helperFile,'window.__nwDraftHandle=async()=>"next"')
+   expect(await load()).toContain('next')
+   await writeFile(helperFile,'   ')
+   await expect(load()).rejects.toThrow('表单程序文件为空')
+   await writeFile(helperFile,'window.__nwDraftHandle=async()=>"repaired"')
+   expect(await load()).toContain('repaired')
+  }finally{
+   if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir()))throw Error('Unexpected test directory')
+   await rm(directory,{recursive:true,force:true})
+  }
+ })
+ it('预打包文件丢失时停止，不回退到其他版本',async()=>{
+  const load=createPageHelperLoader(undefined,{helperFile:path.join(os.tmpdir(),'missing-nw-helper-'+process.pid+'.js')})
+  await expect(load()).rejects.toMatchObject({code:'ENOENT'})
+ })
+})

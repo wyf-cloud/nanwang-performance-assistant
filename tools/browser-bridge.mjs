@@ -1,4 +1,5 @@
 import {traceOperation} from './runtime-log.mjs'
+import {connectorMetadata} from './connector-metadata.mjs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -40,7 +41,7 @@ async function status(){
  const pages=livePages()
  if(currentPage?.isClosed())currentPage=pages.at(-1)
  const list=await Promise.all(pages.map(async page=>{const opener=await page.opener().catch(()=>null);return {id:idFor(page),url:page.url(),title:await page.title().catch(()=>''),current:page===currentPage,openerId:opener?idFor(opener):undefined}}))
- return {diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,currentPageId:currentPage&&!currentPage.isClosed()?idFor(currentPage):'',pages:list,profileDir}
+ return {...connectorMetadata(),diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,currentPageId:currentPage&&!currentPage.isClosed()?idFor(currentPage):'',pages:list,profileDir}
 }
 async function openBrowser(){
  if(context&&livePages().length){currentPage=livePages().at(-1)||currentPage;await currentPage?.bringToFront().catch(()=>{});return status()}
@@ -95,7 +96,7 @@ const server=http.createServer(async(req,res)=>{
   try{
    await platform.refresh()
    const pages=livePages()
-   sendJson(res,200,{ok:true,diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,pageCount:pages.length},localOrigin)
+   sendJson(res,200,{ok:true,...connectorMetadata(),diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,pageCount:pages.length},localOrigin)
   }
   catch(error){sendJson(res,503,{ok:false,error:'本机浏览器服务尚未就绪'},localOrigin)}
   return

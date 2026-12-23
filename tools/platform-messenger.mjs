@@ -1,19 +1,27 @@
 import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
-import {build} from 'esbuild'
-import {stat} from 'node:fs/promises'
+import {stat,readFile} from 'node:fs/promises'
 
 const platformHosts=new Set(['www.bidding.csg.cn','bidding.csg.cn'])
 const defaultEntry=fileURLToPath(new URL('../src/form.ts',import.meta.url))
 
 export async function buildPageHelper(entryPoint=defaultEntry){
+ const {build}=await import('esbuild')
  const bundle=await build({entryPoints:[path.resolve(entryPoint)],bundle:true,format:'iife',write:false,target:'chrome120'})
  return bundle.outputFiles[0].text
 }
 
 // Rebuild only when an input changes, including imported form adapters.
-export function createPageHelperLoader(entryPoint=defaultEntry){
+export function createPageHelperLoader(entryPoint=defaultEntry,{helperFile=process.env.NW_HELPER_FILE}={}){
+ if(helperFile){
+  const file=path.resolve(helperFile)
+  return async()=>{
+   const source=await readFile(file,'utf8')
+   if(!source.trim())throw Error('连接器的表单程序文件为空，请重新安装连接器。')
+   return source
+  }
+ }
  let cached,inputs=[]
  const fingerprint=async file=>{const s=await stat(file);return [s.mtimeMs,s.ctimeMs,s.size].join(':')}
  return async()=>{
@@ -21,6 +29,7 @@ export function createPageHelperLoader(entryPoint=defaultEntry){
    const current=await Promise.all(inputs.map(async ([file])=>[file,await fingerprint(file)]))
    if(JSON.stringify(current)===JSON.stringify(inputs))return cached
   }
+  const {build}=await import('esbuild')
   const result=await build({entryPoints:[path.resolve(entryPoint)],bundle:true,format:'iife',write:false,target:'chrome120',metafile:true})
   inputs=await Promise.all(Object.keys(result.metafile.inputs).map(async file=>[path.resolve(file),await fingerprint(path.resolve(file))]))
   cached=result.outputFiles[0].text

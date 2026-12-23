@@ -10,7 +10,7 @@ import {log,report,totals} from './excel'
 import {type Root} from './library'
 import ProjectWorkspace from './ProjectWorkspace.vue'
 import ProjectDirectoryGuide from './ProjectDirectoryGuide.vue'
-import {getBrowserStatus,openDedicatedBrowser,needsBridgeUpgrade,isKnownLegacy,updateBridge,type BrowserStatus} from './browser-client'
+import {getBrowserStatus,openDedicatedBrowser,needsBridgeUpgrade,isKnownLegacy,updateBridge,browserConnectionInfo,parseBrowserError,BrowserRequestError,type BrowserStatus} from './browser-client'
 import {draftEntryStatus} from './draft-entry'
 import DraftProgressPanel from './DraftProgress.vue'
 import {createProgress,applyProgress,finishProgress,requestProgressPause,restoreProgress,DraftPauseError,type DraftProgress,type ProgressUpdate} from './draft-progress'
@@ -32,10 +32,11 @@ let ownsProgress=false
 const plain=<T,>(x:T):T=>JSON.parse(JSON.stringify(x))
 const stats=computed(()=>out.value?totals(out.value):[0,0,0])
 const tipKind=ref<'success'|'warning'>('success')
-const browserState=shallowRef<BrowserStatus>({opened:false,currentPageId:'',pages:[]}),browserError=ref(''),selectedPageId=ref('')
+const browserState=shallowRef<BrowserStatus>({opened:false,currentPageId:'',pages:[]}),browserConnected=ref(false),browserChecking=ref(false),browserFailure=shallowRef<BrowserRequestError>(),selectedPageId=ref('')
+const connectorInfo=computed(()=>browserConnectionInfo(browserConnected.value?browserState.value:null,browserFailure.value,browserChecking.value))
 const outdatedBridge=computed(()=>needsBridgeUpgrade(browserState.value))
 const legacyBridge=computed(()=>isKnownLegacy(browserState.value))
-const canInspect=computed(()=>!outdatedBridge.value||legacyBridge.value)
+const canInspect=computed(()=>browserConnected.value&&(!outdatedBridge.value||legacyBridge.value))
 const platformPages=computed(()=>browserState.value.pages.filter(p=>{try{return ['www.bidding.csg.cn','bidding.csg.cn'].includes(new URL(p.url).hostname)}catch{return false}}))
 const entryStatus=computed(()=>draftEntryStatus({upgradeRequired:outdatedBridge.value,browserReady:!!selectedPageId.value&&platformPages.value.some(p=>p.id===selectedPageId.value),root:!!root.value,passed:!!out.value?.pass,ready:ready.value,connected:!!binding.value,jobs:jobs.value,mode:mode.value,selected:selected.value,busy:busy.value,running:running.value}))
 const blocked=computed(()=>!entryStatus.value.allowed)
@@ -44,7 +45,7 @@ function notice(s:string){tip.value=s;tipKind.value='success';error.value='';ElM
 function warnNotice(s:string){tip.value=s;tipKind.value='warning';error.value='';ElMessage.warning(s)}
 async function confirm(s:string){await ElMessageBox.confirm(s,'请核对',{confirmButtonText:'确认',cancelButtonText:'取消',closeOnClickModal:false})}
 function clear(){tipKind.value='success';out.value=undefined;current.value='';selected.value='';mode.value='录入所有合同';limit.value=100;binding.value=undefined;jobs.value=[];reviewNotes.value={};level.value=filter.value=sheet.value='';tip.value='';error.value='';ready.value=false;progress.value=undefined;progressRunFilter.value='';progressStorageWarning.value='';ownsProgress=false}
-async function act(label:string,fn:()=>Promise<void>){if(disposed||busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!disposed&&!isCancelled(e)){error.value=userErrorMessage(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
+async function act(label:string,fn:()=>Promise<void>){if(disposed||busy.value)return;busy.value=label;restoreWarning.value='';error.value='';tip.value='';try{await fn()}catch(e:any){if(!disposed&&!isCancelled(e)){if(e instanceof BrowserRequestError&&e.kind!=='operation'&&e.kind!=='cancelled')setBrowserUnavailable(e);error.value=userErrorMessage(e);ElMessage.error(error.value.slice(0,120))}}finally{busy.value=''}}
 async function refresh(){
  if(disposed)return
  history.value=await db.read('audits:'+library.value)||[]
@@ -81,30 +82,42 @@ async function useRoot(h:Root,selection?:Awaited<ReturnType<typeof selectLibrary
 function unbindPage(){binding.value=undefined;jobs.value=[];selected.value=''}
 let pollId=0
 let browserPoll:number|undefined
+let browserRequestController:AbortController|undefined
 function setBrowserUnavailable(e:unknown){
- browserError.value=userErrorMessage(e)
+ ++pollId;browserRequestController?.abort();browserRequestController=undefined
+ browserFailure.value=parseBrowserError(e);browserConnected.value=false;browserChecking.value=false
+ browserState.value={opened:false,currentPageId:'',pages:[]};selectedPageId.value=''
  if(browserPoll!==undefined){window.clearInterval(browserPoll);browserPoll=undefined}
- if(!running.value)unbindPage()
+ if(running.value)paused.value=true
+ unbindPage()
 }
 function startBrowserPolling(){
  if(disposed||browserPoll!==undefined)return
- browserPoll=window.setInterval(()=>{if(!busy.value)void refreshBrowser().catch(setBrowserUnavailable)},3000)
+ browserPoll=window.setInterval(()=>{if(!busy.value&&!browserRequestController)void refreshBrowser().catch(()=>{})},3000)
 }
 async function refreshBrowser(){
  if(disposed)return
  const id=++pollId,previous=browserState.value
- let next:BrowserStatus
- try{next=await getBrowserStatus()}catch(e){setBrowserUnavailable(e);throw e}
- if(id!==pollId)return
- browserState.value=next;browserError.value=''
- startBrowserPolling()
- const pages=platformPages.value,ids=pages.map(p=>p.id)
- if(!running.value&&binding.value&&(previous.helperVersion!==next.helperVersion||previous.diagnosticVersion!==next.diagnosticVersion||!ids.includes(binding.value.pageId)))unbindPage()
- if(!ids.includes(selectedPageId.value)){
-  const lists=pages.filter(p=>new URL(p.url).pathname.endsWith('/SupplierResourceSelfEvaluationEdit.html'))
-  selectedPageId.value=lists.length===1?lists[0].id:ids.includes(next.currentPageId)?next.currentPageId:pages.find(p=>p.current)?.id||ids[0]||''
- }
+ browserRequestController?.abort()
+ const controller=new AbortController();browserRequestController=controller
+ browserChecking.value=!browserConnected.value
+ try{
+  const next=await getBrowserStatus({signal:controller.signal})
+  if(disposed||id!==pollId)return
+  browserState.value=next;browserFailure.value=undefined;browserConnected.value=true
+  startBrowserPolling()
+  const pages=platformPages.value,ids=pages.map(p=>p.id)
+  if(!running.value&&binding.value&&(previous.helperVersion!==next.helperVersion||previous.diagnosticVersion!==next.diagnosticVersion||previous.connectorVersion!==next.connectorVersion||previous.profileDir!==next.profileDir||!ids.includes(binding.value.pageId)))unbindPage()
+  if(!ids.includes(selectedPageId.value)){
+   const lists=pages.filter(p=>new URL(p.url).pathname.endsWith('/SupplierResourceSelfEvaluationEdit.html'))
+   selectedPageId.value=lists.length===1?lists[0].id:ids.includes(next.currentPageId)?next.currentPageId:pages.find(p=>p.current)?.id||ids[0]||''
+  }
+ }catch(e){
+  if(disposed||id!==pollId)return
+  setBrowserUnavailable(e);throw e
+ }finally{if(id===pollId){browserChecking.value=false;browserRequestController=undefined}}
 }
+
 function upgradeBrowser(){void act('更新浏览器服务',async()=>{
  const state=await getBrowserStatus()
  if(!isKnownLegacy(state)){await refreshBrowser();return}
@@ -119,10 +132,19 @@ function upgradeBrowser(){void act('更新浏览器服务',async()=>{
  notice('浏览器服务已更新。请打开南网浏览器，进入合同业绩列表并重新连接。')
 })}
 async function launchPlatformBrowser(){
- browserState.value=await openDedicatedBrowser();browserError.value=''
- selectedPageId.value=platformPages.value.find(p=>p.current)?.id||platformPages.value[0]?.id||''
- notice('南网专用浏览器已打开。请手动登录并进入合同业绩列表。')
+ const id=++pollId
+ browserRequestController?.abort();browserRequestController=undefined;browserChecking.value=true
+ try{
+  const next=await openDedicatedBrowser()
+  if(disposed||id!==pollId)return
+  browserState.value=next;browserFailure.value=undefined;browserConnected.value=true
+  selectedPageId.value=platformPages.value.find(p=>p.current)?.id||platformPages.value[0]?.id||''
+  startBrowserPolling()
+  notice('南网专用浏览器已打开。请手动登录并进入合同业绩列表。')
+ }catch(e){if(!disposed&&id===pollId)setBrowserUnavailable(e);throw e}
+ finally{if(id===pollId)browserChecking.value=false}
 }
+
 async function startLocalApp(){
  if(appStarted.value||appStarting.value||!authIsActive.value)return
  appStarting.value=true
@@ -130,7 +152,7 @@ async function startLocalApp(){
   appStarted.value=true
   if(authIsAdmin.value)legacyImportAvailable.value=(await db.settings.count())===0&&(await db.events.count())===0&&((await legacyDb.settings.count())>0||(await legacyDb.events.count())>0)
   if(disposed)return
-  void refreshBrowser().catch(setBrowserUnavailable)
+  void refreshBrowser().catch(()=>{})
   await act('正在检查上次资料库',async()=>{
    const recent=await recentLibrary()
    record.value=recent.name
@@ -151,6 +173,8 @@ function importOldLocalData(){void act('正在导入登录前本机记录',async
  notice(`已导入 ${result.settings} 项本机设置和 ${result.events} 条记录，原始数据已保留。`)
 })}
 function stopLocalApp(){
+ ++pollId;browserRequestController?.abort();browserRequestController=undefined
+ browserConnected.value=false;browserChecking.value=false;browserFailure.value=undefined
  if(browserPoll!==undefined){window.clearInterval(browserPoll);browserPoll=undefined}
  appStarted.value=false;browserState.value={opened:false,currentPageId:'',pages:[]};selectedPageId.value='';unbindPage()
 }
@@ -259,7 +283,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div class="asfoot"><div><HardDrive/> 本机存储 <span>v{{appVersion}}</span></div>资料仅在本机处理，按需上传至申报平台。</div></aside>
 <main><header><div class="crumb"><span>业绩申报</span><ChevronRight/>{{nav[page].name}}</div><div class="status"><i :class="{ok:root}"/>{{root?.name||'未打开资料库'}}</div><div class="user-menu"><span>{{authProfile?.display_name||authProfile?.email}}</span><button v-if="authIsAdmin" class="text" @click="adminOpen=true"><ShieldCheck/>管理后台</button><button class="text" @click="auth.signOut()">退出</button></div></header>
 <div class="wrap"><div class="pagehead"><div><h1>{{nav[page].name}}</h1><p>{{['准备业绩总表与附件，核对无误后再录入平台。','一次检查本批次总表与资料，任何错误都会暂停整批录入。','只保存草稿，盖章和正式提交由您完成。','查看本机最近的检查记录和草稿处理进度。'][page]}}</p></div><button v-if="page===1||page===0&&root" class="primary" @click="audit" :disabled="!root||!!busy"><ShieldCheck/>{{out?'重新预检':'开始整表预检'}}</button></div>
-<div v-if="outdatedBridge" class="banner warn" role="status"><TriangleAlert/><span><template v-if="legacyBridge"><strong>浏览器服务待更新。</strong>可以先连接查看申报页，更新后才能录入草稿。<button type="button" :disabled="!!busy||running" @click="upgradeBrowser">更新浏览器服务</button></template><template v-else>浏览器服务版本不匹配。请核对未保存内容，关闭专用浏览器和旧 Browser Bridge 窗口，重新运行启动脚本。</template></span></div>
+<div v-if="outdatedBridge" class="banner warn" role="status"><TriangleAlert/><span><template v-if="legacyBridge"><strong>浏览器服务待更新。</strong>可以先连接查看申报页，更新后才能录入草稿。<button type="button" :disabled="!!busy||running" @click="upgradeBrowser">更新浏览器服务</button></template><template v-else>浏览器服务版本不匹配。请保存未完成内容，检查本机连接器版本并联系管理员更新，再刷新页面列表。</template></span></div>
 <div v-if="error||busy||tip" class="banner" :class="{err:error,warn:!error&&tipKind==='warning'}"><component :is="error?TriangleAlert:busy?Hourglass:CheckCircle2"/>{{error||busy||tip}}</div>
 <div v-else-if="restoreWarning&&page===0" class="banner restore-warning" role="status"><TriangleAlert/>{{restoreWarning}}</div>
 <template v-if="page===0">
@@ -279,9 +303,9 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <section class="block draft-connection"><div class="connection-heading"><h2>连接南网申报页</h2><span class="connection-badge" :class="{connected:binding}">{{binding?(outdatedBridge?'已连接（只读）':'页面已连接'):'等待连接南网页面'}}</span></div>
 <p>在普通助手网页中完成资料库、预检和录入准备。点击下方按钮启动独立的南网浏览器，手动登录并进入“合同业绩信息”列表，清除筛选后再连接。每批只录入一个品类，请先选好申报页。本批次通过预检的合同全部列入待录入清单。</p>
 <div class="entry-progress" aria-label="录入准备进度"><span :class="{complete:out?.pass&&ready}"><CheckCircle2/>{{out?.pass&&ready?'本地预检已通过':'本地预检待完成'}}</span><ChevronRight/><span :class="{complete:binding}"><ExternalLink/>{{binding?'申报页已连接':'申报页待连接'}}</span><ChevronRight/><span :class="{complete:jobs.length>0}"><ClipboardList/>{{jobs.length?`待录入 ${jobs.length} 份合同`:'待准备录入合同'}}</span></div>
-<div class="browser-control"><div class="browser-control-copy"><strong>{{browserState.opened?'南网专用浏览器已运行':'南网专用浏览器尚未打开'}}</strong><span>使用独立的本机浏览器配置，首次使用请手动登录南网平台。</span><small v-if="browserError">{{browserError}}</small></div><div class="row"><button @click="act('正在打开南网浏览器',launchPlatformBrowser)" :disabled="!!busy||outdatedBridge||browserState.opened"><ExternalLink/>打开南网浏览器</button><button @click="act('刷新南网页面列表',refreshBrowser)" :disabled="!!busy"><RefreshCw/>刷新页面列表</button></div></div>
+<div class="browser-control"><div class="browser-control-copy" role="status" aria-live="polite"><strong>{{connectorInfo.label}}</strong><span v-if="connectorInfo.version">{{connectorInfo.version}}</span><span v-if="browserConnected">{{browserState.opened?'南网专用浏览器已运行':'南网专用浏览器尚未打开'}}</span><small>{{connectorInfo.hint}}</small></div><div class="row"><button @click="act('正在打开南网浏览器',launchPlatformBrowser)" :disabled="!!busy||browserChecking||outdatedBridge||browserState.opened"><ExternalLink/>打开南网浏览器</button><button @click="act('刷新南网页面列表',refreshBrowser)" :disabled="!!busy||browserChecking"><RefreshCw/>刷新页面列表</button></div></div>
 <div v-if="platformPages.length" class="row browser-page-select"><label for="platform-page">当前申报页面</label><select id="platform-page" v-model="selectedPageId" @change="unbindPage" :disabled="!!busy||running"><option v-for="p in platformPages" :key="p.id" :value="p.id">{{p.title||p.url}}</option></select></div>
-<div v-else class="connection-explanation"><strong>尚未发现南网页面</strong><p>打开南网浏览器并完成登录，再在浏览器中进入合同业绩列表。页面列表每 3 秒自动刷新，也可手动刷新。</p></div>
+<div v-else class="connection-explanation"><template v-if="browserConnected"><strong>尚未发现南网页面</strong><p>打开南网浏览器并完成登录，再在浏览器中进入合同业绩列表。连接正常时页面列表每 3 秒自动刷新，也可手动刷新。</p></template><template v-else><strong>请先连接本机连接器</strong><p>连接中断后会停止自动刷新。检查本机连接器运行状态及浏览器的本地网络访问权限，然后点击“刷新页面列表”重试。尚未安装时请联系管理员获取安装方式。</p></template></div>
 <div class="row"><button @click="link" :disabled="!!busy||!canInspect||!selectedPageId||!out?.pass||!ready" :title="!selectedPageId?'先打开专用浏览器并进入南网申报页':!out?.pass||!ready?'先完成数据预检':'连接所选南网页面并确认当前申请'"><ExternalLink/>{{binding?'重新连接申报页':'连接申报页'}}</button><button @click="goto(1)" :disabled="!!busy||running">{{out?.pass?'查看检查报告':'前往数据预检'}}</button></div>
 <template v-if="binding"><h3>{{binding.s.category||'申报页'}}已连接{{outdatedBridge?'（只读）':''}}</h3><p>申请标识尾号 {{binding.s.id.slice(-6)}} · 待录入 {{jobs.length}} 份合同</p></template>
 </section>
