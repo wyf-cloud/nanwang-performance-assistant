@@ -1,6 +1,6 @@
 {
   "name": "nanwang-ledger",
-  "version": "1.11.8",
+  "version": "1.11.9",
   "private": true,
   "type": "module",
   "scripts": {
@@ -35,6 +35,7 @@
     "@types/node": "^24.19.5",
     "@types/wicg-file-system-access": "^2023.10.7",
     "@vitejs/plugin-vue": "^6.1.1",
+    "electron": "45.8.2",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.9",
     "playwright": "^1.60.0",

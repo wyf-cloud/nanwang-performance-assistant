@@ -5,7 +5,7 @@
   #error OutputDir must be provided by build-installer.mjs
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.11.8"
+  #define AppVersion "1.11.9"
 #endif
 
 [Setup]
@@ -28,7 +28,7 @@ SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
 UninstallDisplayName=南网业绩助手连接器
-UninstallDisplayIcon={app}\runtime\node.exe
+UninstallDisplayIcon={app}\desktop\NanwangConnector.exe
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
@@ -47,7 +47,7 @@ LanguageID=$0804
 SetupAppTitle=安装南网业绩助手连接器
 SetupWindowTitle=安装向导 — %1
 WelcomeLabel1=欢迎安装 [name]
-WelcomeLabel2=本程序将安装 [name/ver]。%n%n安装后可以直接打开平台网页使用。连接器运行时请保留窗口，可以最小化。%n%n点击“下一步”继续。
+WelcomeLabel2=本程序将安装 [name/ver]。%n%n安装后可以直接打开平台网页使用。连接器提供独立窗口，点击“打开官网”即可进入平台。%n%n点击“下一步”继续。
 ButtonNext=下一步(&N) >
 ButtonBack=< 上一步(&B)
 ButtonInstall=安装(&I)
@@ -72,7 +72,7 @@ InstallingLabel=正在安装 [name]，请稍候。
 InstallingLabel2=正在安装，请稍候...
 FinishedHeadingLabel=[name] 安装完成
 FinishedLabelNoIcons=安装已完成。请从开始菜单打开连接器，然后打开平台网页。
-FinishedLabel=安装已完成。运行连接器后，直接打开平台网页即可使用。关闭连接器窗口会断开本机连接。
+FinishedLabel=安装已完成。点击连接器窗口中的“打开官网”进入平台。使用期间可将窗口最小化到任务栏。
 ClickFinish=点击“完成”关闭安装程序。
 ConfirmUninstall=确定卸载 %1 及其程序组件吗？本机资料库、浏览器配置及运行日志将被保留。
 UninstallAppFullTitle=卸载 %1
@@ -84,8 +84,8 @@ ErrorTitle=错误
 ConfirmTitle=确认
 
 [Tasks]
-Name: "autostart"; Description: "登录 Windows 后自动启动连接器（窗口最小化）"; GroupDescription: "启动设置"
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式"; Flags: unchecked
+Name: "autostart"; Description: "登录 Windows 后自动打开连接器窗口"; GroupDescription: "启动设置"
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式"
 
 [InstallDelete]
 Type: files; Name: "{userstartup}\南网业绩助手连接器.lnk"
@@ -94,13 +94,13 @@ Type: files; Name: "{userstartup}\南网业绩助手连接器.lnk"
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\南网连接器"; Filename: "{app}\runtime\node.exe"; Parameters: """{app}\app\tools\connector.mjs"""; WorkingDir: "{app}\app"; Comment: "运行后保留窗口，可最小化"; Flags: runminimized
+Name: "{group}\南网连接器"; Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Comment: "打开连接器控制窗口，点击按钮进入官网"
 Name: "{group}\打开南网业绩助手网页"; Filename: "https://wyf-cloud.github.io/nanwang-performance-assistant/"
 Name: "{group}\连接器使用说明"; Filename: "{app}\安装说明.txt"
 Name: "{group}\卸载连接器"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\南网连接器"; Filename: "{app}\runtime\node.exe"; Parameters: """{app}\app\tools\connector.mjs"""; WorkingDir: "{app}\app"; Flags: runminimized; Tasks: desktopicon
-Name: "{userstartup}\南网业绩助手连接器"; Filename: "{app}\runtime\node.exe"; Parameters: """{app}\app\tools\connector.mjs"""; WorkingDir: "{app}\app"; Flags: runminimized; Tasks: autostart
+Name: "{userdesktop}\南网连接器"; Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userstartup}\南网业绩助手连接器"; Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Tasks: autostart
 
 [Run]
-Filename: "{app}\runtime\node.exe"; Parameters: """{app}\app\tools\connector.mjs"""; WorkingDir: "{app}\app"; Description: "启动南网业绩助手连接器（可最小化窗口）"; Flags: nowait postinstall skipifsilent runminimized
+Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Description: "打开南网连接器窗口"; Flags: nowait postinstall skipifsilent
 Filename: "https://wyf-cloud.github.io/nanwang-performance-assistant/"; Description: "打开南网业绩助手网页"; Flags: shellexec nowait postinstall skipifsilent unchecked

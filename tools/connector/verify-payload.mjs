@@ -24,6 +24,8 @@ const playwrightPackage=path.join(app,'node_modules','playwright','package.json'
 const playwrightCorePackage=path.join(app,'node_modules','playwright-core','package.json')
 const requiredFiles=[
  runtime,helper,manifest,connectorEntry,configFile,playwrightPackage,playwrightCorePackage,
+ path.join(payload,'desktop','NanwangConnector.exe'),
+ ...['main.cjs','preload.cjs','index.html','window.css','renderer.js','package.json'].map(name=>path.join(payload,'desktop','resources','app',name)),
  ...['connector.mjs','browser-bridge.mjs','platform-messenger.mjs','bridge-auth.mjs','runtime-log.mjs','connector-metadata.mjs'].map(name=>path.join(app,'tools',name))
 ]
 const failures=[]
