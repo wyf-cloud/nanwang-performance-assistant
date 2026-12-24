@@ -13,6 +13,6 @@ self.onmessage=async({data})=>{const {kind,root,c,result}=data;try{let msg:any
  case 'cleanup-legacy':msg=await cleanupLegacyDirectories(root);break
  case 'project-scan':msg=await scanProjects(root);break
  case 'project-paths':msg=await syncProjectPaths(root,c);break
- case 'ai-name-preview':msg=await previewAIContractNames(root,c,result.records,result.targetText,result);break
- case 'ai-import':msg=await applyAIRecognitions(root,c,result.records,result.targetText,result);break
+ case 'ai-name-preview':msg=await previewAIContractNames(root,c,result.records,result.targetFilters||result.targetText,result);break
+ case 'ai-import':msg=await applyAIRecognitions(root,c,result.records,result.targetFilters||result.targetText,result);break
  default:msg=await prepare(root,c,kind)}postMessage({msg})}catch(e:any){postMessage({error:workerError(e)})}}

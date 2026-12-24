@@ -6,7 +6,7 @@ import type {Root} from './library'
 import {bookBytes,ensureOfficialWorkbook,commitWorkbook,digest,replace} from './library'
 import {load,output} from './excel'
 import type {Recognition,ContractItem,InvoiceItem} from './ai'
-import {parseTargetModels} from './ai'
+import {hasTargetForKind,invoiceTargetKey,matchesInvoiceTarget,normalizeTargetFilters,type TargetFilters} from './target-filters'
 import {matchesModel} from './model-match'
 import {confirmedContractValues} from './contract-review'
 import {invoiceReviewErrors} from './invoice-review'
@@ -82,9 +82,11 @@ function planContractNames(sheet:Excel.Worksheet,defs:ReturnType<typeof fields>[
 function assertExpectedNameChanges(expected:ContractNameChange[]|undefined,actual:ContractNameChange[]){
  if(expected&&JSON.stringify(expected)!==JSON.stringify(actual))throw Error('预览后合同名称或总表内容发生变化，请重新核对名称预览再导入')
 }
-export async function previewAIContractNames(root:Root,c:Config,records:ImportRecognition[],targetText:string,options:ContractNameOptions={}){
- const targets=parseTargetModels(targetText);if(!targets.length)throw Error('请至少填写一个要筛选的产品型号')
- const bundles=contractBundles(records.filter(r=>r.kind==='contract'&&r.status==='ready'),new Set(targets),c)
+export async function previewAIContractNames(root:Root,c:Config,records:ImportRecognition[],targetInput:string|TargetFilters,options:ContractNameOptions={}){
+ const filters=normalizeTargetFilters(targetInput),targets=filters.contract
+ const selectedContracts=records.filter(r=>r.kind==='contract'&&r.status==='ready')
+ if(selectedContracts.length&&!targets.length)throw Error('请至少添加一条合同筛选条件')
+ const bundles=contractBundles(selectedContracts,new Set(targets),c)
  const {w}=await ensureOfficialWorkbook(root,c),scan=await scanProjects(root);await refreshWorkbookProjectPaths(root,c,w,scan)
  const defs=fields(c)[0],sheet=w.getWorksheet(tabs[0]);if(!sheet)throw Error('正式总表缺少合同信息工作表')
  const headers=bundles.map(bundle=>contractHeader(bundle,c,targets))
@@ -144,19 +146,20 @@ function invoiceValues(r:ImportRecognition,matched:InvoiceItem[],defs:ReturnType
  return values
 }
 /** Import only complete, target-filtered records. Existing nonblank cells and invoice/detail order are retained. */
-export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecognition[],targetText:string,options:ContractNameOptions={}){
- const targets=parseTargetModels(targetText);if(!targets.length)throw Error('请至少填写一个要筛选的产品型号')
+export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecognition[],targetInput:string|TargetFilters,options:ContractNameOptions={}){
+ const filters=normalizeTargetFilters(targetInput),targets=filters.contract
  const targetSet=new Set(targets),ready=records.filter(r=>r.status==='ready')
- if(!ready.length)throw Error('没有可写入的完整识别结果。混合型号或待复核资料需先人工核对')
+ if(!ready.length)throw Error('没有可写入的完整识别结果。混合明细或待复核资料需先人工核对')
  for(const r of ready){
+  if(!hasTargetForKind(filters,r.kind))throw Error(r.kind==='contract'?'请至少添加一条合同筛选条件':'请至少添加一条发票筛选条件')
   if(r.kind==='contract'&&r.contractReview){confirmedContractValues(r,c,targets);continue}
-  if(r.kind==='invoice'&&r.invoiceReview?.confirmed){const errors=invoiceReviewErrors(r,targets);if(errors.length)throw Error(`发票复核信息无效：${errors.join('。')}`)}
+  if(r.kind==='invoice'&&r.invoiceReview?.confirmed){const errors=invoiceReviewErrors(r,filters);if(r.invoiceReview.targets!==invoiceTargetKey(filters))throw Error('发票筛选条件已变更，请重新确认发票复核');if(errors.length)throw Error(`发票复核信息无效：${errors.join('。')}`)}
   if(r.qualityIssues?.length)throw Error('识别结果存在完整性风险：'+r.document.name)
   if(!r.extracted?.complete)throw Error(`识别结果标记为不完整：${r.document.name}`)
   const rows=r.kind==='contract'?r.extracted.contract?.items||[]:r.extracted.invoice?.items||[]
-  const matches=rows.filter(x=>matchesModel(x.model,targetSet))
-  if(!matches.length)throw Error(`重新筛选后未找到目标型号：${r.document.name}`)
-  if(r.kind==='invoice'&&matches.length!==rows.length&&!r.invoiceReview?.confirmed)throw Error(`发票含非目标型号明细，暂不整票导入：${r.document.name}`)
+  const matches=r.kind==='contract'?rows.filter(x=>matchesModel(x.model,targetSet)):(r.extracted?.invoice?.items||[]).filter(x=>matchesInvoiceTarget(x,filters.invoice))
+  if(!matches.length)throw Error(`重新筛选后未找到命中条件的明细：${r.document.name}`)
+  if(r.kind==='invoice'&&matches.length!==rows.length&&!r.invoiceReview?.confirmed)throw Error(`发票含未命中筛选条件的明细，暂不整票导入：${r.document.name}`)
  }
  const contracts=contractBundles(ready,targetSet,c)
  const invoices=ready.filter(r=>r.kind==='invoice')
@@ -181,7 +184,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
  const pathColumn=findCell(invoiceDefs,'invoiceFile'),numberColumn=findCell(invoiceDefs,'number'),linesColumn=findCell(invoiceDefs,'lines')
  const aiByRow=new Map<number,{recognition:ImportRecognition;items:InvoiceItem[];values:Record<string,unknown>}>()
  for(const r of invoices){
-  const matches=r.extracted!.invoice!.items.filter(x=>matchesModel(x.model,targetSet))
+  const matches=r.extracted!.invoice!.items.filter(x=>matchesInvoiceTarget(x,filters.invoice))
   const values=invoiceValues(r,matches,invoiceDefs,currentCategory)
   values.invoiceType=resolveInvoiceType(String(values.invoiceType||''),String(values.code||''),c)||values.invoiceType
   const targetPath=pathKey(r.document.path),matchedRows:number[]=[]

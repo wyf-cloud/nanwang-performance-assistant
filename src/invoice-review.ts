@@ -1,6 +1,5 @@
 import Decimal from 'decimal.js'
-import {reviewTargetKey} from './contract-review'
-import {matchesModel} from './model-match'
+import {matchesInvoiceTarget,normalizeTargetFilters,invoiceTargetKey,type TargetFilters} from './target-filters'
 import type {Recognition,InvoiceItem} from './ai'
 
 export type InvoiceReview={confirmed:boolean;targets:string;confirmedAt:string}
@@ -23,7 +22,8 @@ function withDerivedGross(record:Recognition):Recognition{
  return {...record,extracted:{...record.extracted!,invoice:{...invoice,items}}}
 }
 
-export function invoiceReviewErrors(record:Pick<Recognition,'kind'|'extracted'|'qualityIssues'>,targets:string[]):string[]{
+export function invoiceReviewErrors(record:Pick<Recognition,'kind'|'extracted'|'qualityIssues'>,targetInput:TargetFilters|string[]):string[]{
+ const targets=normalizeTargetFilters(targetInput).invoice
  if(record.kind!=='invoice')return ['当前资料为合同']
  const invoice=record.extracted?.invoice
  if(!invoice)return ['未读取到发票字段']
@@ -32,8 +32,8 @@ export function invoiceReviewErrors(record:Pick<Recognition,'kind'|'extracted'|'
  if(!record.extracted?.complete)errors.push('AI 尚未确认全部发票明细均已完整提取')
  for(const [key,label] of requiredHeadFields)if(!String(invoice.head[key]||'').trim())errors.push(`${label}缺失`)
  if(!invoice.items.length)errors.push('未读取到发票产品明细')
- const matches=invoice.items.filter(item=>matchesModel(item.model,targets))
- if(!matches.length)errors.push('发票中没有命中当前目标型号的明细')
+ const matches=invoice.items.filter(item=>matchesInvoiceTarget(item,targets))
+ if(!matches.length)errors.push('发票中没有命中当前发票筛选条件的明细')
  const matchedIndexes=new Set(matches.map(item=>invoice.items.indexOf(item)))
  for(const [index,item] of invoice.items.entries()){
   if(!matchedIndexes.has(index))continue
@@ -44,17 +44,18 @@ export function invoiceReviewErrors(record:Pick<Recognition,'kind'|'extracted'|'
  return [...new Set(errors)]
 }
 
-export function confirmInvoiceReview(record:Recognition,targets:string[]):Recognition{
+export function confirmInvoiceReview(record:Recognition,targetInput:TargetFilters|string[]):Recognition{
  if(record.kind!=='invoice')throw Error('当前资料为合同')
- const normalized=withDerivedGross(record),errors=invoiceReviewErrors(normalized,targets)
+ const filters=normalizeTargetFilters(targetInput),normalized=withDerivedGross(record),errors=invoiceReviewErrors(normalized,filters)
  if(errors.length)throw Error(errors.join('。'))
- const items=normalized.extracted!.invoice!.items,matched=items.filter(item=>matchesModel(item.model,targets))
- return {...normalized,status:'ready',reason:'发票已人工复核，可勾选后确认导入。导入时仅保留命中目标型号的明细。',matchedCount:matched.length,totalCount:items.length,matchedModels:[...new Set(matched.map(item=>item.model))],invoiceReview:{confirmed:true,targets:reviewTargetKey(targets),confirmedAt:new Date().toISOString()}}
+ const items=normalized.extracted!.invoice!.items,matched=items.filter(item=>matchesInvoiceTarget(item,filters.invoice))
+ return {...normalized,status:'ready',reason:'发票已人工复核，可勾选后确认导入。导入时仅保留命中发票筛选条件的明细。',matchedCount:matched.length,totalCount:items.length,matchedModels:[...new Set(matched.map(item=>item.model))],invoiceReview:{confirmed:true,targets:invoiceTargetKey(filters),confirmedAt:new Date().toISOString()}}
 }
 
-export function classifyInvoiceReview(record:Recognition,targets:string[]):Recognition{
+export function classifyInvoiceReview(record:Recognition,targetInput:TargetFilters|string[]):Recognition{
  const review=record.invoiceReview
  if(!review)return record
- const errors=invoiceReviewErrors(record,targets),targetChanged=review.targets!==reviewTargetKey(targets),items=record.extracted?.invoice?.items||[],matched=items.filter(item=>matchesModel(item.model,targets)),valid=review.confirmed===true&&!!review.confirmedAt&&Number.isFinite(Date.parse(review.confirmedAt))&&!targetChanged&&!errors.length
- return {...record,status:valid?'ready':'review',reason:valid?'发票已人工复核，可勾选后确认导入。导入时仅保留命中目标型号的明细。':targetChanged?'目标型号已变更，请重新核对发票并确认复核。':errors.length?`发票待复核，还有 ${errors.length} 项需要补充或修正。`:'发票待人工复核，请展开详情对照原件后确认。',matchedCount:matched.length,totalCount:items.length,matchedModels:[...new Set(matched.map(item=>item.model))],invoiceReview:valid?review:{...review,confirmed:false,confirmedAt:''}}
+ const filters=normalizeTargetFilters(targetInput),reviewTargets=filters.invoice
+ const errors=invoiceReviewErrors(record,filters),targetChanged=review.targets!==invoiceTargetKey(filters),items=record.extracted?.invoice?.items||[],matched=items.filter(item=>matchesInvoiceTarget(item,reviewTargets)),valid=review.confirmed===true&&!!review.confirmedAt&&Number.isFinite(Date.parse(review.confirmedAt))&&!targetChanged&&!errors.length
+ return {...record,status:valid?'ready':'review',reason:valid?'发票已人工复核，可勾选后确认导入。导入时仅保留命中发票筛选条件的明细。':targetChanged?'发票筛选条件已变更，请重新核对发票并确认复核。':errors.length?`发票待复核，还有 ${errors.length} 项需要补充或修正。`:'发票待人工复核，请展开详情对照原件后确认。',matchedCount:matched.length,totalCount:items.length,matchedModels:[...new Set(matched.map(item=>item.model))],invoiceReview:valid?review:{...review,confirmed:false,confirmedAt:''}}
 }
