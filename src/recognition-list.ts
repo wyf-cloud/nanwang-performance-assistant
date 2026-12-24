@@ -1,4 +1,7 @@
 import type {Recognition} from './ai'
+
+export const importableRecognitionStatuses=['ready','review','mixed'] as const
+export function isImportableRecognition(record:Pick<Recognition,'status'>){return (importableRecognitionStatuses as readonly string[]).includes(record.status)}
 export const recognitionLabels={ready:'可导入',review:'待复核',mixed:'混合明细','no-match':'未命中',error:'识别失败'} as const
 export function filterRecognitions(records:Recognition[],query='',status='',kind=''){
  const term=query.trim().normalize('NFKC').toLocaleLowerCase('en-US')

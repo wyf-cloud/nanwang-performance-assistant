@@ -58,7 +58,7 @@ it('AI 仅汇总目标合同型号，导入发票明细并保留人工填写字�
   const contractPath=`项目甲/${dirs[0]}/HT0001/合同.pdf`,invoicePath=`项目甲/${dirs[1]}/HT0001/FP000001.pdf`
   await dir(root,`${contractPath.slice(0,contractPath.lastIndexOf('/'))}`,true)
   await dir(root,`${invoicePath.slice(0,invoicePath.lastIndexOf('/'))}`,true)
-  for(const filePath of [contractPath,invoicePath]){const folder=await dir(root,filePath.slice(0,filePath.lastIndexOf('/'))),handle=await folder.getFileHandle(filePath.slice(filePath.lastIndexOf('/')+1),{create:true}),w=await handle.createWritable();await w.write('%PDF-fixture');await w.close()}
+  for(const filePath of [contractPath,invoicePath]){const folder=await dir(root,filePath.slice(0,filePath.lastIndexOf('/')),true),handle=await folder.getFileHandle(filePath.slice(filePath.lastIndexOf('/')+1),{create:true}),w=await handle.createWritable();await w.write('%PDF-fixture');await w.close()}
   const document=(directory:0|1,filePath:string):ProjectDocument=>({project:'项目甲',projectPath:'项目甲',contractFolder:'HT0001',directory,path:filePath,name:filePath.split('/').at(-1)!,size:12,file:new File(['%PDF-fixture'],filePath.split('/').at(-1)!,{type:'application/pdf'})})
   const records:Recognition[]=[
    {document:document(0,contractPath),kind:'contract',status:'ready',reason:'核对后导入',matchedCount:1,totalCount:2,matchedModels:['TARGET-A'],extracted:{complete:true,contract:{head:{name:'项目甲采购合同',owner:'业主甲',ownerType:c.owners[0],signed:'2025-01-06',type:c.types[0],person:'联系人',phone:'010-12345678',note:'合同备注'},items:[{model:'TARGET-A',qty:'2',unit:'台',totalYuan:'10000',note:'命中型号'},{model:'OTHER-B',qty:'9',unit:'台',totalYuan:'90000',note:'排除型号'}]}}},
@@ -214,3 +214,31 @@ it('AI导入票面发票名称、完整单价并自动关联同票截图，未�
   expect((await load(await bookBytes(root))).getWorksheet(tabs[2])!.getCell('E2').value).toBe(45964.6018)
  }finally{await fs.rm(p,{recursive:true,force:true})}
 },30_000)
+
+
+it('继续导入待复核记录时保留已识别字段并将缺失字段留空',async()=>{
+ const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-ai-partial-import-')),root=local(p),c=sampleConfig()
+ try{
+  await init(root,c)
+  const contractPath=`项目甲/${dirs[0]}/HT0003/合同.pdf`,invoicePath=`项目甲/${dirs[1]}/HT0003/FP000003.pdf`
+  for(const filePath of [contractPath,invoicePath]){
+   const folder=await dir(root,filePath.slice(0,filePath.lastIndexOf('/')),true),handle=await folder.getFileHandle(filePath.slice(filePath.lastIndexOf('/')+1),{create:true}),w=await handle.createWritable();await w.write('%PDF-partial');await w.close()
+  }
+  const document=(directory:0|1,filePath:string):ProjectDocument=>({project:'项目甲',projectPath:'项目甲',contractFolder:'HT0003',directory,path:filePath,name:filePath.split('/').at(-1)!,size:12,file:new File(['%PDF-partial'],filePath.split('/').at(-1)!,{type:'application/pdf'})})
+  const records:Recognition[]=[
+   {document:document(0,contractPath),kind:'contract',status:'review',reason:'待补全',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],qualityIssues:['字段缺失'],extracted:{complete:false,contract:{head:{name:'待复核合同',owner:'',ownerType:'',signed:'',type:'',person:'',phone:'',note:''},items:[{model:'TARGET-A',qty:'',unit:'台',totalYuan:'',note:'已识别备注'}]}}},
+   {document:document(1,invoicePath),kind:'invoice',status:'review',reason:'待补全',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],qualityIssues:['字段缺失'],extracted:{complete:false,invoice:{head:{invoiceType:c.dictionaries.invoiceTypes[0],code:'',number:'',date:'',net:'',gross:'',buyer:'',seller:''},items:[{goods:'开关设备',model:'TARGET-A',unit:'台',qty:'',price:'',net:'',rate:'13%',tax:'',gross:'',tags:{}}]}}}
+  ]
+  const result=await applyAIRecognitions(root,c,records,'TARGET-A')
+  expect(result).toMatchObject({contractsAdded:1,invoicesAdded:1,detailsAdded:1})
+  const workbook=await load(await bookBytes(root)),contract=workbook.getWorksheet(tabs[0])!,invoice=workbook.getWorksheet(tabs[1])!,detail=workbook.getWorksheet(tabs[2])!,cf=fields(c)[0],inf=fields(c)[1],df=fields(c)[2]
+  expect(contract.getCell(2,cf.findIndex(f=>f.k==='name')+1).text).toBe('待复核合同')
+  expect(contract.getCell(2,cf.findIndex(f=>f.k==='qty')+1).text).toBe('')
+  expect(contract.getCell(2,cf.findIndex(f=>f.k==='total')+1).text).toBe('')
+  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='number')+1).text).toBe('')
+  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='lines')+1).text).toBe('1')
+  expect(detail.getCell(2,df.findIndex(f=>f.k==='goods')+1).text).toBe('开关设备')
+  expect(detail.getCell(2,df.findIndex(f=>f.k==='qty')+1).text).toBe('')
+  expect(detail.getCell(2,df.findIndex(f=>f.k==='rate')+1).text).toBe('13%')
+ }finally{await fs.rm(p,{recursive:true,force:true})}
+},30000)

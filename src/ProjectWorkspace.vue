@@ -14,6 +14,7 @@ import {emptyTargetFilters,hasTargetForKind,normalizeTargetFilters,type TargetFi
 import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
 import {userErrorMessage} from './auth/auth'
+import {isImportableRecognition} from './recognition-list'
 
 const props=defineProps<{root?:Root;config:Config;library:string;busy:string;database?:LocalDB;accountId?:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
 const emit=defineEmits<{changed:[]}>()
@@ -26,7 +27,7 @@ const settingsLoading=ref(true)
 let pendingSettings:{library:string;value:Record<string,unknown>}|undefined
 const selectedPathSet=computed(()=>new Set(selectedPaths.value))
 const selectedDocs=computed(()=>scan.value?.files.filter(x=>selectedPathSet.value.has(x.path)&&x.directory<2)||[])
-const eligible=computed(()=>records.value.filter(x=>x.status==='ready'))
+const eligible=computed(()=>records.value.filter(isImportableRecognition))
 const chosenRecognitions=computed(()=>eligible.value.filter(x=>acceptedPaths.value.includes(x.document.path)))
 const activeFilters=computed(()=>normalizeTargetFilters(targetFilters.value))
 const missingFilter=computed(()=>selectedDocs.value.some(doc=>!hasTargetForKind(activeFilters.value,doc.directory===0?'contract':'invoice')))
@@ -126,6 +127,11 @@ async function retryRecognition(record:Recognition){
 function cancel(){controller?.abort(new DOMException('用户停止识别','AbortError'))}
 async function importResults(){
  if(!chosenRecognitions.value.length)throw Error('请勾选至少一份“可导入”识别结果')
+ const pending=chosenRecognitions.value.filter(record=>record.status!=='ready')
+ if(pending.length){
+  const names=pending.map(record=>record.document.name).join('、')
+  try{await ElMessageBox.confirm(`当前选择中还有 ${pending.length} 份待复核数据。继续导入时，未补全的字段会在总表中留空。\n\n${names}`,'仍有待复核数据',{confirmButtonText:'继续导入',cancelButtonText:'返回补全',closeOnClickModal:false})}catch{return}
+ }
  loading.value=true;localError.value=''
  try{const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}}),options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value};const preview=await props.runWorker('ai-name-preview',{records,targetFilters:activeFilters.value,...options});if(preview.renamedContracts.length){const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n');try{await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})}catch{return}}const result=await props.runWorker('ai-import',{records,targetFilters:activeFilters.value,...options,expectedNameChanges:preview.renamedContracts});status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`;emit('changed');ElMessage.success('AI 识别结果已写入并复读验证')}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }

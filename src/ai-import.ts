@@ -9,7 +9,8 @@ import type {Recognition,ContractItem,InvoiceItem} from './ai'
 import {hasTargetForKind,invoiceTargetKey,matchesInvoiceTarget,normalizeTargetFilters,type TargetFilters} from './target-filters'
 import {matchesModel} from './model-match'
 import {confirmedContractValues} from './contract-review'
-import {invoiceReviewErrors} from './invoice-review'
+import {invoiceGrossValue,invoiceReviewErrors} from './invoice-review'
+import {isImportableRecognition} from './recognition-list'
 import {scanProjects,type ProjectDocument} from './project'
 import {refreshWorkbookProjectPaths} from './project-paths'
 import {synchronizeWorkbookAttachments} from './attachment-sync'
@@ -32,14 +33,27 @@ function assign(sheet:Excel.Worksheet,row:number,defs:ReturnType<typeof fields>[
  cell.value=text?String(value):value as Excel.CellValue;return true
 }
 function findCell(defs:ReturnType<typeof fields>[number],key:string){const i=defs.findIndex(f=>f.k===key);if(i<0)throw Error(`当前模板缺少“${key}”字段`);return i+1}
+function optionalDecimal(raw:string){
+ const value=String(raw||'').trim().replaceAll(',','')
+ if(!value||!/^[+]?(?:\d+\.?\d*|\.\d+)$/.test(value))return undefined
+ const result=new Decimal(value);return result.isFinite()?result:undefined
+}
+function importContractItems(record:ImportRecognition,targets:Set<string>){
+ const items=record.extracted?.contract?.items||[]
+ return items.filter(item=>matchesModel(item.model,targets)||!item.model.trim())
+}
+function reviewedContractItem(values:Record<string,unknown>):ContractItem{
+ return {model:String(values.model||''),qty:String(values.qty||''),unit:String(values.unit||''),totalYuan:optionalDecimal(String(values.total||''))?.times(10000).toString()||'',note:String(values.note||'')}
+}
 function aggregateContract(items:ContractItem[],targets:Set<string>){
- const selected=items.filter(item=>matchesModel(item.model,targets));if(!selected.length)throw Error('合同中没有命中设定型号的明细')
- const units=new Set(selected.map(item=>item.unit.trim()).filter(Boolean));if(units.size>1)throw Error('目标型号计量单位不一致，需要人工拆分合同记录')
- const models=[...new Set(selected.map(item=>item.model.trim()))]
- const qty=selected.reduce((sum,item)=>sum.plus(numeric(item.qty,'合同销售数量')),new Decimal(0))
- const total=selected.reduce((sum,item)=>sum.plus(numeric(item.totalYuan,'合同型号金额')),new Decimal(0))
- if(qty.lte(0)||total.lte(0))throw Error('合同目标型号的数量或金额不是正数')
- return {model:models.join('、'),qty:qty.toString(),unit:[...units][0]||'',total:(total.div(10000)).toDecimalPlaces(6,Decimal.ROUND_HALF_UP).toString(),notes:[...new Set(selected.map(x=>x.note.trim()).filter(Boolean))].join('；')}
+ const selected=items.filter(item=>matchesModel(item.model,targets)||!item.model.trim())
+ const units=[...new Set(selected.map(item=>item.unit.trim()).filter(Boolean))]
+ const models=[...new Set(selected.map(item=>item.model.trim()).filter(Boolean))]
+ const quantities=selected.map(item=>optionalDecimal(item.qty)).filter((value):value is Decimal=>!!value)
+ const amounts=selected.map(item=>optionalDecimal(item.totalYuan)).filter((value):value is Decimal=>!!value)
+ const qty=quantities.length===selected.length&&quantities.length?quantities.reduce((sum,value)=>sum.plus(value),new Decimal(0)).toString():''
+ const total=amounts.length===selected.length&&amounts.length?amounts.reduce((sum,value)=>sum.plus(value),new Decimal(0)).div(10000).toDecimalPlaces(6,Decimal.ROUND_HALF_UP).toString():''
+ return {model:models.join('、'),qty,unit:units.length===1?units[0]||'':'',total,notes:[...new Set(selected.map(x=>x.note.trim()).filter(Boolean))].join('；')}
 }
 function contractPath(documents:ImportDocument[]){return [...new Map(documents.map(d=>[pathKey(d.path),d.path])).values()].join(';')}
 function joinHead<T extends Record<string,string>>(items:T[],key:keyof T){
@@ -51,7 +65,10 @@ type ContractHeader={name:string;owner:string;ownerType:string;signed:string;typ
 type ContractNameChange={from:string;to:string}
 export type ContractNameOptions={autoRenameDuplicates?:boolean;duplicateNamePosition?:ContractNamePosition;expectedNameChanges?:ContractNameChange[]}
 function contractHeader(bundle:ContractBundle,c:Config,targets:string[]):ContractHeader{
- const source=bundle.recognitions.map(x=>confirmedContractValues(x,c,targets)||x.extracted!.contract!.head)
+ const source=bundle.recognitions.map(x=>{
+  if(x.contractReview?.confirmed)return confirmedContractValues(x,c,targets)||{}
+  return x.contractReview?.values||x.extracted?.contract?.head||{}
+ })
  return {name:joinHead(source,'name'),owner:joinHead(source,'owner'),ownerType:joinHead(source,'ownerType'),signed:joinHead(source,'signed'),type:joinHead(source,'type'),person:joinHead(source,'person'),phone:joinHead(source,'phone'),note:joinHead(source,'note')}
 }
 function planContractNames(sheet:Excel.Worksheet,defs:ReturnType<typeof fields>[number],bundles:ContractBundle[],headers:ContractHeader[],options:ContractNameOptions){
@@ -84,7 +101,7 @@ function assertExpectedNameChanges(expected:ContractNameChange[]|undefined,actua
 }
 export async function previewAIContractNames(root:Root,c:Config,records:ImportRecognition[],targetInput:string|TargetFilters,options:ContractNameOptions={}){
  const filters=normalizeTargetFilters(targetInput),targets=filters.contract
- const selectedContracts=records.filter(r=>r.kind==='contract'&&r.status==='ready')
+ const selectedContracts=records.filter(r=>r.kind==='contract'&&isImportableRecognition(r))
  if(selectedContracts.length&&!targets.length)throw Error('请至少添加一条合同筛选条件')
  const bundles=contractBundles(selectedContracts,new Set(targets),c)
  const {w}=await ensureOfficialWorkbook(root,c),scan=await scanProjects(root);await refreshWorkbookProjectPaths(root,c,w,scan)
@@ -97,16 +114,16 @@ type ImportRecognition=Omit<Recognition,'document'>&{document:ImportDocument}
 type ContractBundle={scope:string;documents:ImportDocument[];recognitions:ImportRecognition[];items:ContractItem[]}
 function contractBundles(records:ImportRecognition[],targets:Set<string>,c:Config){
  const groups=new Map<string,ContractBundle>()
- for(const r of records.filter(x=>x.kind==='contract'&&x.status==='ready')){
-  const reviewed=confirmedContractValues(r,c,[...targets])
-  if(!reviewed&&(!r.extracted?.complete||!r.extracted.contract))continue
+ for(const r of records.filter(x=>x.kind==='contract'&&isImportableRecognition(x))){
+  const reviewed=r.contractReview?.confirmed?confirmedContractValues(r,c,[...targets]):undefined
+  const draft=r.contractReview?.values
+  const sourceItems=reviewed? [reviewedContractItem(reviewed)]:draft?[reviewedContractItem(draft)]:importContractItems(r,targets)
   const key=scope(r.document),g=groups.get(key)||{scope:key,documents:[],recognitions:[],items:[]}
-  g.documents.push(r.document);g.recognitions.push(r);g.items.push(...(reviewed?[{model:reviewed.model,qty:reviewed.qty,unit:reviewed.unit,totalYuan:new Decimal(reviewed.total).times(10000).toString(),note:reviewed.note}]:r.extracted!.contract!.items.filter(x=>matchesModel(x.model,targets))));groups.set(key,g)
+  g.documents.push(r.document);g.recognitions.push(r);g.items.push(...sourceItems);groups.set(key,g)
  }
  return [...groups.values()].map(g=>{
-  if(!g.items.length)throw Error('合同识别结果未保留目标型号明细')
-  const identity=new Set(g.items.map(x=>[x.model,x.qty,x.unit,x.totalYuan].map(v=>String(v).trim()).join('|')))
-  const deduped=g.items.filter((item,index)=>identity.has([item.model,item.qty,item.unit,item.totalYuan].map(v=>String(v).trim()).join('|'))&&g.items.findIndex(x=>x.model===item.model&&x.qty===item.qty&&x.unit===item.unit&&x.totalYuan===item.totalYuan)===index)
+  const identity=new Set<string>(),deduped:ContractItem[]=[]
+  for(const item of g.items){const key=[item.model,item.qty,item.unit,item.totalYuan].map(v=>String(v).trim()).join('|');if(!identity.has(key)){identity.add(key);deduped.push(item)}}
   return {...g,items:deduped}
  })
 }
@@ -115,9 +132,9 @@ function invoiceAmounts(item:InvoiceItem){
  if(!item.goods.trim()||!item.model.trim()||!item.unit.trim()||!item.rate.trim())throw Error('发票命中明细缺少货物名称、型号、单位或税率')
 }
 function detailValues(item:InvoiceItem,defs:ReturnType<typeof fields>[number]){
- invoiceAmounts(item)
- const price=numeric(item.price,'发票明细不含税单价').toDecimalPlaces(4,Decimal.ROUND_HALF_UP)
- const values:Record<string,unknown>={goods:item.goods,spec:item.model,unit:item.unit,qty:numeric(item.qty,'发票明细数量').toNumber(),price:price.toNumber(),net:numeric(item.net,'发票明细不含税金额').toNumber(),rate:item.rate,tax:numeric(item.tax,'发票明细税额').toNumber(),gross:numeric(item.gross,'发票明细含税金额').toNumber()}
+ const decimalNumber=(raw:string,scale?:number)=>{const value=optionalDecimal(raw);return value?(scale===undefined?value.toNumber():value.toDecimalPlaces(scale,Decimal.ROUND_HALF_UP).toNumber()):undefined}
+ const gross=item.gross.trim()||invoiceGrossValue(item)
+ const values:Record<string,unknown>={goods:item.goods.trim()||undefined,spec:item.model.trim()||undefined,unit:item.unit.trim()||undefined,qty:decimalNumber(item.qty),price:decimalNumber(item.price,4),net:decimalNumber(item.net),rate:item.rate.trim()||undefined,tax:decimalNumber(item.tax),gross:decimalNumber(gross)}
  for(const f of defs)if(f.k.startsWith('tag:'))values[f.k]=item.tags[f.n]||''
  return values
 }
@@ -138,31 +155,40 @@ function verifyRows(expected:Excel.Worksheet,actual:Excel.Worksheet,rows:number[
 }
 function invoiceValues(r:ImportRecognition,matched:InvoiceItem[],defs:ReturnType<typeof fields>[number],category:string){
  const head=r.extracted!.invoice!.head
- for(const [key,label] of [['number','发票号码'],['date','开票日期'],['net','发票不含税金额'],['gross','发票含税金额'],['buyer','购买方名称'],['seller','销售方名称']] as const)if(!String(head[key]||'').trim())throw Error(`${label}缺失，发票 ${r.document.name} 进入人工复核`)
- if(!head.number.trim().length)throw Error(`发票号码为空：${r.document.name}`)
- const lines=matched.length
- const values:Record<string,unknown>={invoiceType:head.invoiceType,code:head.code,number:head.number,date:head.date,net:numeric(head.net,'发票不含税金额').toNumber(),gross:numeric(head.gross,'发票含税金额').toNumber(),buyer:head.buyer,seller:head.seller,lines,invoiceFile:r.document.path}
+ const decimalNumber=(raw:string)=>optionalDecimal(raw)?.toNumber()
+ const values:Record<string,unknown>={invoiceType:head.invoiceType.trim()||undefined,code:head.code.trim()||undefined,number:head.number.trim()||undefined,date:head.date.trim()||undefined,net:decimalNumber(head.net),gross:decimalNumber(head.gross),buyer:head.buyer.trim()||undefined,seller:head.seller.trim()||undefined,lines:matched.length||undefined,invoiceFile:r.document.path}
  if(category)values.cat=category
  return values
 }
-/** Import only complete, target-filtered records. Existing nonblank cells and invoice/detail order are retained. */
+/** Import selected recognition records. Existing nonblank cells and invoice/detail order are retained. Missing recognized values stay blank. */
+function invoiceItemsForImport(record:ImportRecognition,filters:TargetFilters){
+ const rows=record.extracted?.invoice?.items||[]
+ const confirmed=record.invoiceReview?.confirmed===true
+ return rows.filter(item=>matchesInvoiceTarget(item,filters.invoice)||(!confirmed&&(!item.model.trim()||!item.goods.trim())))
+}
 export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecognition[],targetInput:string|TargetFilters,options:ContractNameOptions={}){
  const filters=normalizeTargetFilters(targetInput),targets=filters.contract
- const targetSet=new Set(targets),ready=records.filter(r=>r.status==='ready')
- if(!ready.length)throw Error('没有可写入的完整识别结果。混合明细或待复核资料需先人工核对')
- for(const r of ready){
+ const targetSet=new Set(targets),selected=records.filter(isImportableRecognition)
+ if(!selected.length)throw Error('没有可写入的识别结果')
+ for(const r of selected){
   if(!hasTargetForKind(filters,r.kind))throw Error(r.kind==='contract'?'请至少添加一条合同筛选条件':'请至少添加一条发票筛选条件')
-  if(r.kind==='contract'&&r.contractReview){confirmedContractValues(r,c,targets);continue}
+  const reviewed=r.kind==='contract'&&r.contractReview?.confirmed===true||r.kind==='invoice'&&r.invoiceReview?.confirmed===true
+  if(r.kind==='contract'&&r.contractReview){if(r.contractReview.confirmed)confirmedContractValues(r,c,targets);else if(r.status==='ready')throw Error('合同尚未确认已复核')}
   if(r.kind==='invoice'&&r.invoiceReview?.confirmed){const errors=invoiceReviewErrors(r,filters);if(r.invoiceReview.targets!==invoiceTargetKey(filters))throw Error('发票筛选条件已变更，请重新确认发票复核');if(errors.length)throw Error(`发票复核信息无效：${errors.join('。')}`)}
-  if(r.qualityIssues?.length)throw Error('识别结果存在完整性风险：'+r.document.name)
-  if(!r.extracted?.complete)throw Error(`识别结果标记为不完整：${r.document.name}`)
-  const rows=r.kind==='contract'?r.extracted.contract?.items||[]:r.extracted.invoice?.items||[]
-  const matches=r.kind==='contract'?rows.filter(x=>matchesModel(x.model,targetSet)):(r.extracted?.invoice?.items||[]).filter(x=>matchesInvoiceTarget(x,filters.invoice))
-  if(!matches.length)throw Error(`重新筛选后未找到命中条件的明细：${r.document.name}`)
-  if(r.kind==='invoice'&&matches.length!==rows.length&&!r.invoiceReview?.confirmed)throw Error(`发票含未命中筛选条件的明细，暂不整票导入：${r.document.name}`)
+  if(r.status==='ready'&&!reviewed){
+   if(r.qualityIssues?.length)throw Error('识别结果存在完整性风险：'+r.document.name)
+   if(!r.extracted?.complete)throw Error(`识别结果标记为不完整：${r.document.name}`)
+  }
+  if(!r.extracted||!(r.kind==='contract'?r.extracted.contract:r.extracted.invoice))throw Error(`未读取到${r.kind==='contract'?'合同':'发票'}识别字段：${r.document.name}`)
+  if(r.status==='ready'&&!reviewed){
+   const rows=r.kind==='contract'?r.extracted.contract?.items||[]:r.extracted.invoice?.items||[]
+   const matches=r.kind==='contract'?rows.filter(x=>matchesModel(x.model,targetSet)):(r.extracted.invoice?.items||[]).filter(x=>matchesInvoiceTarget(x,filters.invoice))
+   if(!matches.length)throw Error(`重新筛选后未找到命中条件的明细：${r.document.name}`)
+   if(r.kind==='invoice'&&matches.length!==rows.length)throw Error(`发票含未命中筛选条件的明细，暂不整票导入：${r.document.name}`)
+  }
  }
- const contracts=contractBundles(ready,targetSet,c)
- const invoices=ready.filter(r=>r.kind==='invoice')
+ const contracts=contractBundles(selected,targetSet,c)
+ const invoices=selected.filter(r=>r.kind==='invoice')
  const {bytes:original,w}=await ensureOfficialWorkbook(root,c)
  const scan=await scanProjects(root),pathUpdates=await refreshWorkbookProjectPaths(root,c,w,scan)
  const allDefs=fields(c),contractDefs=allDefs[0],invoiceDefs=allDefs[1],detailDefs=allDefs[2]
@@ -176,7 +202,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
   const bundle=contracts[index]!,head=headers[index]!,row=namePlan.rows[index]!
   const aggregate=aggregateContract(bundle.items,targetSet)
   const values:Record<string,unknown>={...head,name:namePlan.names[index],...aggregate,note:generatedContractNote([head.note,aggregate.notes]),contractFile:contractPath(bundle.documents)}
-  if(contractDefs.some(f=>f.k==='cat')){const categories=bundle.recognitions.map(x=>confirmedContractValues(x,c,targets)||{cat:''});values.cat=joinHead(categories,'cat')||currentCategory}
+  if(contractDefs.some(f=>f.k==='cat')){const categories=bundle.recognitions.map(x=>x.contractReview?.confirmed?confirmedContractValues(x,c,targets)||{}:x.contractReview?.values||{});values.cat=joinHead(categories,'cat')||currentCategory}
   const wasEmpty=rowBlank(contractSheet,row,contractDefs)
   applyObject(contractSheet,row,contractDefs,values)
   if(wasEmpty)contractsAdded++;else contractsMerged++
@@ -184,7 +210,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
  const pathColumn=findCell(invoiceDefs,'invoiceFile'),numberColumn=findCell(invoiceDefs,'number'),linesColumn=findCell(invoiceDefs,'lines')
  const aiByRow=new Map<number,{recognition:ImportRecognition;items:InvoiceItem[];values:Record<string,unknown>}>()
  for(const r of invoices){
-  const matches=r.extracted!.invoice!.items.filter(x=>matchesInvoiceTarget(x,filters.invoice))
+  const matches=invoiceItemsForImport(r,filters)
   const values=invoiceValues(r,matches,invoiceDefs,currentCategory)
   values.invoiceType=resolveInvoiceType(String(values.invoiceType||''),String(values.code||''),c)||values.invoiceType
   const targetPath=pathKey(r.document.path),matchedRows:number[]=[]
@@ -213,7 +239,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
   if(ai&&oldCount&&oldCount!==ai.items.length)throw Error(`发票已有 ${oldCount} 条物资明细，AI 识别为 ${ai.items.length} 条，已保留原表未写入`)
   if(ai){
    applyObject(invoiceSheet,row,invoiceDefs,ai.values,['code','number'])
-   if(!String(invoiceSheet.getCell(row,linesColumn).text||'').trim())invoiceSheet.getCell(row,linesColumn).value=ai.items.length
+   if(!String(invoiceSheet.getCell(row,linesColumn).text||'').trim()&&ai.items.length)invoiceSheet.getCell(row,linesColumn).value=ai.items.length
    const mapped=ai.items.map(item=>detailValues(item,detailDefs))
    if(group.length){for(let i=0;i<group.length;i++)for(let j=0;j<detailDefs.length;j++)if((group[i][j]==null||String(group[i][j]).trim()==='')&&mapped[i][detailDefs[j].k]!==undefined&&mapped[i][detailDefs[j].k]!=='')group[i][j]=mapped[i][detailDefs[j].k]}
    else{group.push(...mapped.map(values=>detailDefs.map(f=>values[f.k]??null)));detailsAdded+=mapped.length}
