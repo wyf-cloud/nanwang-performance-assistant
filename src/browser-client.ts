@@ -1,4 +1,6 @@
 import {requireSupabase} from './supabase'
+import type {DeviceIdentity} from './device-binding'
+import {normalizeCpuSerial,normalizeMacAddresses} from './device-binding'
 
 const bridgeUrl='http://127.0.0.1:5174'
 
@@ -42,6 +44,7 @@ export function parseBrowserError(error:unknown,status?:number):BrowserRequestEr
  if(/account[_ -]?expired|access[_ -]?expired|账号.*(到期|过期|期限已到)|账户.*(到期|过期|期限已到)|有效期.*(已过|结束)/i.test(text))return new BrowserRequestError('account-expired','账号使用期限已到，请联系管理员延长有效期。',status)
  if(/access[_ -]?not[_ -]?started|account[_ -]?not[_ -]?started|尚未.*(开始|生效)|未到.*(开始|使用)|未.*开始.*时间/i.test(text))return new BrowserRequestError('account-not-started','账号尚未到开始使用时间，请核对使用期限或联系管理员。',status)
  if(/account[_ -]?(disabled|inactive)|账号.*(禁用|停用|未启用)|账户.*(禁用|停用|未启用)/i.test(text))return new BrowserRequestError('account-disabled','账号当前未启用或已停用，请联系管理员。',status)
+ if(status===403&&/设备绑定校验失败/.test(message))return new BrowserRequestError('forbidden',message,status)
  if(status===403)return new BrowserRequestError('forbidden','本机连接器拒绝了访问，请检查账号权限及当前平台网址是否在允许范围内。',status)
  if(status===404||status===405||status===426||/incompatible|upgrade_required|版本.*(不匹配|过旧)|仍是旧版/i.test(text))return new BrowserRequestError('incompatible','本机连接器接口或版本不匹配，请检查连接器版本并更新后重试。',status)
  if(object.name==='TimeoutError'||code==='timeout')return new BrowserRequestError('timeout','本机连接器响应超时，请检查运行状态后刷新页面列表。',status)
@@ -62,12 +65,14 @@ export function browserConnectionInfo(status:BrowserStatus|null,failure?:Browser
  }
 }
 
-async function request<T>(path:string,init?:RequestInit):Promise<T>{
- let token:string|undefined
+async function request<T>(path:string,init?:RequestInit,accessToken?:string):Promise<T>{
+ let token:string|undefined=accessToken
  try{
+  if(!token){
   const {data,error}=await requireSupabase().auth.getSession()
   if(error)throw parseBrowserError(error)
   token=data.session?.access_token
+  }
  }catch(e){throw parseBrowserError(e)}
  if(!token)throw parseBrowserError({code:'session_expired'})
  const headers=new Headers(init?.headers)
@@ -78,7 +83,7 @@ async function request<T>(path:string,init?:RequestInit):Promise<T>{
  if(signal?.aborted)cancel()
  else signal?.addEventListener('abort',cancel,{once:true})
  // Status authorization can involve two cloud requests. Browser actions may also upload attachments.
- const timer=setTimeout(()=>{timedOut=true;controller.abort()},path==='/api/browser/status'?25000:120000)
+ const timer=setTimeout(()=>{timedOut=true;controller.abort()},path==='/api/browser/status'?25000:path==='/api/device/identity'?30000:120000)
  try{
   const response=await fetch(bridgeUrl+path,{...init,headers,cache:'no-store',signal:controller.signal})
   let result:unknown
@@ -105,6 +110,11 @@ function validateBrowserStatus(status:BrowserStatus){
  if(!status||typeof status!=='object'||typeof status.opened!=='boolean'||typeof status.currentPageId!=='string'||!Array.isArray(status.pages)||status.pages.some(p=>!p||typeof p.id!=='string'||typeof p.url!=='string'||typeof p.title!=='string'||typeof p.current!=='boolean'))throw parseBrowserError({code:'invalid_response'})
  if(status.product!==undefined&&status.product!=='nanwang-connector')throw parseBrowserError({code:'upgrade_required'})
  return status
+}
+export async function getDeviceIdentity(accessToken?:string){
+ const identity=await request<DeviceIdentity>('/api/device/identity',undefined,accessToken)
+ if(!identity||!normalizeCpuSerial(identity.cpuSerial)||!Array.isArray(identity.macAddresses)||!normalizeMacAddresses(identity.macAddresses).length||identity.macAddresses.some(value=>!normalizeMacAddresses([value]).length))throw parseBrowserError({code:'invalid_response'})
+ return {cpuSerial:normalizeCpuSerial(identity.cpuSerial),macAddresses:normalizeMacAddresses(identity.macAddresses)}
 }
 export async function getBrowserStatus(options?:{signal?:AbortSignal}){return validateBrowserStatus(await request<BrowserStatus>('/api/browser/status',{signal:options?.signal}))}
 export async function openDedicatedBrowser(){return validateBrowserStatus(await request<BrowserStatus>('/api/browser/open',{method:'POST'}))}

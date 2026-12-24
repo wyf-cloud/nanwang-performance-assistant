@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import {readFile,mkdir,writeFile} from 'node:fs/promises'
+import {readFile,mkdir,writeFile,readdir} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import {spawn} from 'node:child_process'
 import {_electron} from 'playwright'
@@ -48,6 +48,21 @@ for(const mode of ['ready','legacy','offline','start']){
   assert.deepEqual(await app.evaluate(()=>globalThis.websiteCalls),['https://wyf-cloud.github.io/nanwang-performance-assistant/'])
   pass(mode+' 点击官网按钮打开固定平台地址')
   if(mode==='ready'){
+   const documents=path.join(out,'device-report-documents')
+   await mkdir(documents,{recursive:true})
+   await app.evaluate(({app},folder)=>app.setPath('documents',folder),documents)
+   const exportButton=page.getByRole('button',{name:'导出设备信息到记事本',exact:true})
+   assert.equal(await exportButton.isEnabled(),true)
+   await exportButton.click()
+   await page.getByText('设备信息已在记事本中打开，请将报告文件发送给管理员。',{exact:true}).waitFor({timeout:20000})
+   const reportDir=path.join(documents,'南网业绩助手设备绑定信息')
+   const files=(await readdir(reportDir)).filter(file=>file.endsWith('.txt'))
+   assert.equal(files.length,1)
+   const text=await readFile(path.join(reportDir,files[0]),'utf8')
+   assert.equal(text.charCodeAt(0),0xFEFF)
+   assert.match(text,/CPU序列号（(?:ProcessorId|SerialNumber)）：[A-Z0-9._-]+/)
+   assert.match(text,/[A-F0-9]{2}(?:-[A-F0-9]{2}){5}/)
+   pass('点击导出按钮后已实际读取设备、保存带UTF-8 BOM的报告并启动记事本')
    await page.screenshot({path:path.join(out,'window-ready.png')})
    await app.evaluate(({shell})=>{shell.openExternal=async()=>{throw Error('test failure')}})
    await page.getByRole('button',{name:'打开官网',exact:true}).click()

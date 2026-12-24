@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest'
-import {legacyHelper,hasCurrentBridgeCapabilities,needsBridgeUpgrade,updateBridge,getBrowserStatus,openDedicatedBrowser,sendPlatformMessage,parseBrowserError,browserConnectionInfo,BrowserRequestError} from '../src/browser-client'
+import {legacyHelper,hasCurrentBridgeCapabilities,needsBridgeUpgrade,updateBridge,getBrowserStatus,getDeviceIdentity,openDedicatedBrowser,sendPlatformMessage,parseBrowserError,browserConnectionInfo,BrowserRequestError} from '../src/browser-client'
 
 const {getSession}=vi.hoisted(()=>({getSession:vi.fn()}))
 getSession.mockResolvedValue({data:{session:{access_token:'fixture-access-token'}},error:null})
@@ -210,5 +210,26 @@ describe('连接器请求异常与中止',()=>{
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({opened:false,currentPageId:'',pages:[]})))
   await getBrowserStatus()
   expect(vi.getTimerCount()).toBe(0)
+ })
+})
+
+
+describe('设备身份接口',()=>{
+ it('使用已知令牌读取并规范化设备信息',async()=>{
+  const before=getSession.mock.calls.length
+  const transport=vi.fn().mockResolvedValue(Response.json({cpuSerial:' abcd1234 ',macAddresses:['aa-bb-cc-dd-ee-ff']}))
+  vi.stubGlobal('fetch',transport)
+  await expect(getDeviceIdentity('known-session-token')).resolves.toEqual({cpuSerial:'ABCD1234',macAddresses:['AABBCCDDEEFF']})
+  expect(getSession.mock.calls.length).toBe(before)
+  expect(transport.mock.calls[0][0]).toBe('http://127.0.0.1:5174/api/device/identity')
+  expect(transport.mock.calls[0][1].headers.get('authorization')).toBe('Bearer known-session-token')
+ })
+ it.each([{cpuSerial:'',macAddresses:['AABBCCDDEEFF']},{cpuSerial:'ABCD',macAddresses:[]},{cpuSerial:'ABCD',macAddresses:['invalid']}])('拒绝不完整或无效的设备返回值',async payload=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json(payload)))
+  await expect(getDeviceIdentity('fixture-token')).rejects.toMatchObject({kind:'invalid-response'})
+ })
+ it('保留设备不匹配的具体错误提示',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({error:'设备绑定校验失败，此账号只能在登记的电脑上使用。'},{status:403})))
+  await expect(getDeviceIdentity('fixture-token')).rejects.toMatchObject({kind:'forbidden',message:expect.stringContaining('设备绑定校验失败')})
  })
 })

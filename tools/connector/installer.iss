@@ -5,7 +5,7 @@
   #error OutputDir must be provided by build-installer.mjs
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.11.9"
+  #define AppVersion "1.12.0"
 #endif
 
 [Setup]

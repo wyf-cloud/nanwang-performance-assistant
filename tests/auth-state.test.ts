@@ -13,11 +13,13 @@ async function setup(){
  const single=vi.fn(()=>result()),eq=vi.fn(()=>({single})),select=vi.fn(()=>({eq})),insert=vi.fn().mockResolvedValue({error:null})
  const client={auth:{getSession:vi.fn().mockResolvedValue({data:{session:null},error:null}),onAuthStateChange:vi.fn((fn:any)=>{callback=fn;return {data:{subscription:{unsubscribe:vi.fn()}}}}),signInWithPassword:vi.fn(),signOut:vi.fn().mockResolvedValue({error:null})},functions:{invoke:vi.fn()},from:vi.fn(()=>({select,insert})),rpc:vi.fn().mockResolvedValue({error:null})}
  vi.doMock('../src/supabase',()=>({supabaseConfigured:true,requireSupabase:()=>client}))
+ const readDevice=vi.fn()
+ vi.doMock('../src/browser-client',()=>({getDeviceIdentity:readDevice}))
  const mod=await import('../src/auth/auth')
  dispose=mod.disposeAuth
- return {auth:mod.useAuth(),client,result,emit:(value:any,event='SIGNED_IN')=>callback(event,value)}
+ return {auth:mod.useAuth(),client,result,readDevice,emit:(value:any,event='SIGNED_IN')=>callback(event,value)}
 }
-afterEach(()=>{dispose?.();dispose=undefined;vi.useRealTimers();vi.unstubAllGlobals();vi.doUnmock('../src/supabase')})
+afterEach(()=>{dispose?.();dispose=undefined;vi.useRealTimers();vi.unstubAllGlobals();vi.doUnmock('../src/supabase');vi.doUnmock('../src/browser-client')})
 describe('authentication state ordering',()=>{
  it('shares initialization and registers one refresh timer',async()=>{
   const {auth,client}=await setup()
@@ -146,5 +148,64 @@ describe('account access windows',()=>{
  it('treats empty start and expiry as unlimited duration for active accounts',async()=>{
   const {profileAccessAllowed}=await import('../src/auth/auth')
   expect(profileAccessAllowed({status:'active',access_starts_at:null,access_expires_at:null},0)).toBe(true)
+ })
+})
+
+
+describe('电脑绑定登录入口',()=>{
+ const binding={device_cpu_serial:'ABCD1234',device_mac_addresses:['AABBCCDDEEFF']}
+ const ownDevice={cpuSerial:'ABCD1234',macAddresses:['AABBCCDDEEFF']}
+ it('密码登录等待设备核验完成后才开放工作台',async()=>{
+  const {auth,client,result,readDevice}=await setup()
+  result.mockResolvedValue({data:{...profile('account-a'),...binding},error:null})
+  const check=deferred<any>();readDevice.mockReturnValueOnce(check.promise)
+  client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a'),user:session('account-a').user},error:null})
+  const pending=auth.signIn('account-a@example.test','password123');await flush()
+  expect(auth.isActive.value).toBe(false)
+  expect(readDevice).toHaveBeenCalledWith('fixture-token')
+  check.resolve(ownDevice);await pending
+  expect(auth.isActive.value).toBe(true)
+ })
+ it('密码正确但电脑不匹配时清理本机会话',async()=>{
+  const {auth,client,result,readDevice}=await setup()
+  result.mockResolvedValue({data:{...profile('account-a'),...binding},error:null})
+  readDevice.mockResolvedValue({...ownDevice,cpuSerial:'FFFF1234'})
+  client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a'),user:session('account-a').user},error:null})
+  await expect(auth.signIn('account-a@example.test','password123')).rejects.toThrow('设备绑定校验失败')
+  expect(auth.user.value).toBeNull();expect(auth.isActive.value).toBe(false)
+  expect(client.auth.signOut).toHaveBeenCalledWith({scope:'local'})
+ })
+ it('恢复已有登录时也进行设备校验，连接器断开时保留错误提示并退出',async()=>{
+  const {auth,client,result,readDevice}=await setup()
+  result.mockResolvedValue({data:{...profile('account-a'),...binding},error:null})
+  client.auth.getSession.mockResolvedValue({data:{session:session('account-a')},error:null})
+  readDevice.mockRejectedValue(Error('请启动本机连接器'))
+  await auth.initialize()
+  expect(auth.user.value).toBeNull();expect(auth.isActive.value).toBe(false)
+  expect(auth.error.value).toContain('请启动本机连接器')
+ })
+ it('管理员为在线账号新增绑定后，下一次权限刷新将异机账号退出',async()=>{
+  const {auth,result,readDevice,emit}=await setup();await auth.initialize()
+  emit(session('account-a'));await flush();expect(auth.isActive.value).toBe(true)
+  result.mockResolvedValue({data:{...profile('account-a'),...binding},error:null})
+  readDevice.mockResolvedValue({...ownDevice,macAddresses:['001122334455']})
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(auth.isActive.value).toBe(false);expect(auth.user.value).toBeNull()
+ })
+ it('旧账号尚未登记绑定时继续允许登录且不读取设备信息',async()=>{
+  const {auth,client,readDevice}=await setup()
+  client.auth.getSession.mockResolvedValue({data:{session:session('account-a')},error:null})
+  await auth.initialize()
+  expect(auth.isActive.value).toBe(true);expect(readDevice).not.toHaveBeenCalled()
+ })
+ it('旧账号的设备检查晚返回时不会退出新账号',async()=>{
+  const {auth,result,readDevice,emit}=await setup();await auth.initialize()
+  result.mockResolvedValueOnce({data:{...profile('account-a'),...binding},error:null})
+  const check=deferred<any>();readDevice.mockReturnValueOnce(check.promise)
+  emit(session('account-a'));await flush()
+  result.mockResolvedValueOnce({data:profile('account-b'),error:null})
+  emit(session('account-b'));await flush()
+  check.resolve({...ownDevice,cpuSerial:'FFFF1234'});await flush()
+  expect(auth.user.value?.id).toBe('account-b');expect(auth.isActive.value).toBe(true)
  })
 })

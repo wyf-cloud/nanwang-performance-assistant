@@ -1,6 +1,8 @@
 import {computed,ref,shallowRef} from 'vue'
 import type {Session,User} from '@supabase/supabase-js'
 import {requireSupabase,supabaseConfigured} from '../supabase'
+import {getDeviceIdentity} from '../browser-client'
+import {deviceBindingMatches,hasDeviceBinding,setCurrentDevice} from '../device-binding'
 
 export type ProfileStatus='pending'|'active'|'disabled'|'rejected'|'deleted'
 export type ProfileRole='user'|'reviewer'|'admin'
@@ -19,6 +21,8 @@ export interface Profile{
  last_login_at:string|null
  access_starts_at:string|null
  access_expires_at:string|null
+ device_cpu_serial:string|null
+ device_mac_addresses:string[]|null
 }
 
 const user=shallowRef<User|null>(null)
@@ -36,6 +40,7 @@ let lifecycle=0
 let sessionRevision=0
 let intentRevision=0
 let signedOutLocally=false
+let removeVisibilityListener:(()=>void)|undefined
 
 export function profileAccessAllowed(value:Pick<Profile,'status'|'access_starts_at'|'access_expires_at'>|null|undefined,now=Date.now()){return value?.status==='active'&&(!value.access_starts_at||new Date(value.access_starts_at).getTime()<=now)&&(!value.access_expires_at||new Date(value.access_expires_at).getTime()>now)}
 const accessClock=ref(Date.now())
@@ -54,7 +59,22 @@ async function loadProfile(nextUser=user.value,preserveOnError=false){
    if(!preserveOnError)profile.value=null
    throw profileError
   }
-  profile.value=data as Profile
+  const candidate=data as Profile
+  if(hasDeviceBinding(candidate)){
+   try{
+    // Pass the known token directly to avoid calling Auth while processing its state event.
+    const identity=await getDeviceIdentity(session.value?.access_token)
+    if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
+    if(!deviceBindingMatches(candidate,identity))throw Error('设备绑定校验失败，此账号只能在登记的电脑上登录。')
+    setCurrentDevice(identity)
+   }catch(deviceError){
+    if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
+    try{await signOut()}catch{/* Local state has already been cleared. */}
+    throw deviceError
+   }
+  }
+  if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
+  profile.value=candidate
   return profile.value
  })()
  profileRequest={userId:nextUser.id,generation,promise}
@@ -66,8 +86,8 @@ async function applySession(nextSession:Session|null){
  const sameUser=user.value?.id===nextUser?.id
  session.value=nextSession
  user.value=nextUser
- if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;return null}
- if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null}
+ if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;setCurrentDevice(null);return null}
+ if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null;setCurrentDevice(null)}
  if(sameUser&&profile.value)return profile.value
  return loadProfile(nextUser)
 }
@@ -106,6 +126,14 @@ function initialize():Promise<void>{
     const current=user.value
     if(ticks%4===0&&document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
    },15_000)
+   const recheck=()=>{
+    const current=user.value
+    if(document.visibilityState==='visible'&&current)void loadProfile(current,true).catch(e=>{if(generation===lifecycle)error.value=userErrorMessage(e)})
+   }
+   if(typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',recheck)
+    removeVisibilityListener=()=>document.removeEventListener('visibilitychange',recheck)
+   }
   }catch(e:any){if(generation===lifecycle)error.value=userErrorMessage(e)}
   finally{if(generation===lifecycle)loading.value=false}
  })()
@@ -150,7 +178,7 @@ async function signOut(){
  sessionRevision++
  profileGeneration++
  profileRequest=undefined
- session.value=null;user.value=null;profile.value=null
+ session.value=null;user.value=null;profile.value=null;setCurrentDevice(null)
  if(!supabaseConfigured)return
  const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
  if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw Error(userErrorMessage(signOutError))}
@@ -173,9 +201,11 @@ async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}
 }
 
 export interface AdminUser extends Profile{email_confirmed_at:string|null}
+export interface DeviceBindingInput{cpuSerial:string|null,macAddresses:string[]|null}
 export async function adminListUsers(){return invokeAdmin<{users:AdminUser[]}>('admin-users').then(x=>x.users)}
 export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean,accessStartsAt?:string|null,accessExpiresAt?:string|null}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
 export async function adminResetPassword(userId:string,password:string){return invokeAdmin<{warning?:string}>('admin-user-action',{userId,action:'reset-password',password})}
+export async function adminSetDeviceBinding(userId:string,binding:DeviceBindingInput){return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action:'set-device-binding',...binding}).then(x=>x.user)}
 export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'delete',role?:ProfileRole,validity?:{accessStartsAt:string|null,accessExpiresAt:string|null}){
  return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role,...validity}).then(x=>x.user)
 }
@@ -199,13 +229,14 @@ export function useAuth(){
 export function disposeAuth(){
  lifecycle++;sessionRevision++;intentRevision++;initializeRequest=undefined;signedOutLocally=false
  unsubscribe?.();unsubscribe=undefined
+ removeVisibilityListener?.();removeVisibilityListener=undefined
  if(refreshTimer)clearInterval(refreshTimer)
  refreshTimer=undefined
  profileRequest=undefined
  profileGeneration++
  initialized.value=false
  loading.value=true
- session.value=null;user.value=null;profile.value=null
+ session.value=null;user.value=null;profile.value=null;setCurrentDevice(null)
 }
 
 export function userErrorMessage(e:unknown){

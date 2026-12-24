@@ -6,6 +6,7 @@ set "PROJECT_DIR=%~dp0"
 set "NW_UPGRADE_TRIED="
 set "HOST=127.0.0.1"
 set "PORT=5173"
+set "PORT_SWITCHED="
 set "BRIDGE_PORT=5174"
 rem The bridge permits only the local app origins unless NW_ALLOWED_ORIGINS is explicitly set.
 if not defined NW_ALLOWED_ORIGINS set "NW_ALLOWED_ORIGINS=https://wyf-cloud.github.io"
@@ -110,11 +111,19 @@ pause
 exit /b 1
 
 :vite_port_conflict
+if defined PORT_SWITCHED goto :vite_port_conflict_manual
+set "PORT_SWITCHED=1"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "if (Get-NetTCPConnection -State Listen -LocalPort 4173 -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }" >nul 2>&1
+if errorlevel 1 goto :vite_port_conflict_manual
+set "PORT=4173"
+set "APP_URL=http://%HOST%:%PORT%/"
+echo Port 5173 is occupied by another service. Falling back to %APP_URL% ...
+goto :check_vite
+:vite_port_conflict_manual
 echo Port %PORT% is responding, but it is not this project's website.
 echo Stop the other service using that port, then run this launcher again.
 pause
 exit /b 1
-
 :open_app
 echo Opening the assistant website. Use its button to open the dedicated South Grid browser.
 start "" "%APP_URL%"

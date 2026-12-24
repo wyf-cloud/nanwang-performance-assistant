@@ -1,9 +1,12 @@
 const {app, BrowserWindow, ipcMain, shell, utilityProcess, dialog} = require('electron')
+const {spawn} = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 const net = require('node:net')
 const WEBSITE = 'https://wyf-cloud.github.io/nanwang-performance-assistant/'
 const root = path.resolve(__dirname, '../../..')
+const identityModule = fs.existsSync(path.join(__dirname,'device-identity.cjs')) ? path.join(__dirname,'device-identity.cjs') : path.resolve(__dirname,'../../device-identity.cjs')
+const {readDeviceIdentity,formatDeviceIdentityReport} = require(identityModule)
 const appRoot = path.join(root, 'app')
 const port = Number(process.env.NW_BRIDGE_PORT || 5174)
 const logDir = process.env.NW_LOG_DIR || path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'NanwangPerformanceAssistant', 'logs')
@@ -83,6 +86,23 @@ else {
     ipcMain.handle('connector:refresh',event=>{if(!allowed(event))throw Error('页面尚未就绪');return refresh(true)})
     ipcMain.handle('connector:open-website',async event=>{if(!allowed(event))throw Error('页面尚未就绪');try{await shell.openExternal(WEBSITE);log('已从控制窗口打开平台官网');return {ok:true}}catch{return {ok:false,message:'官网打开失败，请检查默认浏览器设置后重试。'}}})
     ipcMain.handle('connector:open-logs',async event=>{if(!allowed(event))throw Error('页面尚未就绪');try{fs.mkdirSync(logDir,{recursive:true});const error=await shell.openPath(logDir);return error?{ok:false,message:'日志文件夹打开失败，请检查访问权限。'}:{ok:true}}catch{return {ok:false,message:'日志文件夹打开失败，请检查访问权限。'}}})
+    ipcMain.handle('connector:export-device-info',async event=>{
+      if(!allowed(event))throw Error('页面尚未就绪')
+      let reportPath=''
+      try{
+        const identity=await readDeviceIdentity()
+        const reportDir=path.join(app.getPath('documents'),'南网业绩助手设备绑定信息')
+        fs.mkdirSync(reportDir,{recursive:true})
+        const stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z')
+        reportPath=path.join(reportDir,`设备绑定信息-${stamp}.txt`)
+        let suffix=1
+        while(fs.existsSync(reportPath))reportPath=path.join(reportDir,`设备绑定信息-${stamp}-${suffix++}.txt`)
+        fs.writeFileSync(reportPath,'\ufeff'+formatDeviceIdentityReport(identity),{encoding:'utf8',flag:'wx'})
+        await new Promise((resolve,reject)=>{const child=spawn('notepad.exe',[reportPath],{detached:true,stdio:'ignore',windowsHide:false});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve()})})
+        log('已生成并打开设备绑定信息')
+        return {ok:true,message:'设备信息已在记事本中打开。',path:reportPath}
+      }catch(error){const saved=reportPath&&fs.existsSync(reportPath);return {ok:false,message:saved?`报告已保存到 ${reportPath}，记事本启动失败，请手动打开该文件。`:(error?.message||'设备信息导出失败，请稍后重试。'),path:saved?reportPath:undefined}}
+    })
     showWindow()
     refresh(true)
   }).catch(()=>{dialog.showErrorBox('南网连接器','窗口启动失败，请重新安装最新版连接器。');app.quit()})

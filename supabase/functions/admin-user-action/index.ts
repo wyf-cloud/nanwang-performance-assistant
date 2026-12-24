@@ -1,15 +1,16 @@
 import {requireAdmin} from '../_shared/auth.ts'
 import {corsHeaders,json} from '../_shared/http.ts'
+import {assertRequestDevice} from '../_shared/device.ts'
 
-type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'delete'|'reset-password'
-const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password','set-validity'])
+type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'set-device-binding'|'delete'|'reset-password'
+const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password','set-validity','set-device-binding'])
 const roles=new Set(['user','reviewer','admin'])
 
 Deno.serve(async request=>{
  if(request.method==='OPTIONS')return new Response('ok',{headers:corsHeaders})
  try{
   const {client,user:operator}=await requireAdmin(request)
-  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown,accessStartsAt?:unknown,accessExpiresAt?:unknown}
+  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown,accessStartsAt?:unknown,accessExpiresAt?:unknown,cpuSerial?:unknown,macAddresses?:unknown}
   const userId=typeof body.userId==='string'?body.userId:''
   const action=typeof body.action==='string'?body.action as Action:''
   const reason=typeof body.reason==='string'?body.reason.trim():null
@@ -22,6 +23,18 @@ Deno.serve(async request=>{
    if(accessStartsAt===undefined||accessExpiresAt===undefined)throw Error('账号使用期限格式无效')
    if(accessStartsAt&&accessExpiresAt&&Date.parse(accessStartsAt)>=Date.parse(accessExpiresAt))throw Error('到期时间必须晚于开始时间')
    const {data:user,error:updateError}=await client.rpc('admin_set_account_validity',{p_operator_id:operator.id,p_user_id:userId,p_access_starts_at:accessStartsAt,p_access_expires_at:accessExpiresAt}).single()
+   if(updateError)throw updateError
+   return json({user})
+  }
+  if(action==='set-device-binding'){
+   if(body.cpuSerial!==null&&body.cpuSerial!==undefined&&body.cpuSerial!==''&&typeof body.cpuSerial!=='string')throw Error('CPU序列号格式无效')
+   if(body.macAddresses!==null&&body.macAddresses!==undefined&&!Array.isArray(body.macAddresses))throw Error('MAC地址格式无效')
+   if(Array.isArray(body.macAddresses)&&body.macAddresses.some(value=>typeof value!=='string'))throw Error('MAC地址格式无效')
+   const cpuSerial=typeof body.cpuSerial==='string'&&body.cpuSerial.trim()?body.cpuSerial.trim().toUpperCase():null
+   const macAddresses=Array.isArray(body.macAddresses)?body.macAddresses.map(value=>(value as string).replace(/[:-]/g,'').trim().toUpperCase()):null
+   if(macAddresses&&macAddresses.length>32)throw Error('最多支持32个网卡MAC地址')
+   if(userId===operator.id&&cpuSerial)assertRequestDevice({device_cpu_serial:cpuSerial,device_mac_addresses:macAddresses},request)
+   const {data:user,error:updateError}=await client.rpc('admin_set_device_binding',{p_operator_id:operator.id,p_user_id:userId,p_device_cpu_serial:cpuSerial,p_device_mac_addresses:macAddresses}).single()
    if(updateError)throw updateError
    return json({user})
   }
