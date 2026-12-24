@@ -34,7 +34,7 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     try { user = await authResponse.json() } catch { throw failure(503, 'Supabase 返回了无效的登录信息。') }
     if (!user || typeof user.id !== 'string' || !user.id) throw failure(401, '登录已失效，请重新登录。')
 
-    const query = new URLSearchParams({select: 'id,status,access_starts_at,access_expires_at,device_cpu_serial,device_mac_addresses', id: `eq.${user.id}`})
+    const query = new URLSearchParams({select: 'id,role,status,access_starts_at,access_expires_at,device_cpu_serial,device_mac_addresses', id: `eq.${user.id}`})
     let profileResponse
     try {
       profileResponse = await fetchImpl(`${baseUrl}/rest/v1/profiles?${query}`, {headers, cache: 'no-store', signal: AbortSignal.timeout(10000)})
@@ -52,7 +52,10 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     const expires = profile.access_expires_at ? Date.parse(profile.access_expires_at) : null
     if (starts !== null && (!Number.isFinite(starts) || now < starts)) throw failure(403, '此账号尚未到开始使用时间。')
     if (expires !== null && (!Number.isFinite(expires) || now >= expires)) throw failure(403, '此账号使用期限已到，请联系管理员续期。')
-    if (profile.device_cpu_serial || (Array.isArray(profile.device_mac_addresses) && profile.device_mac_addresses.length)) {
+    if (profile.role !== 'admin') {
+      if (!profile.device_cpu_serial || !Array.isArray(profile.device_mac_addresses) || profile.device_mac_addresses.length === 0) {
+        throw failure(403, '该账号尚未绑定电脑，请联系管理员完成设备绑定。')
+      }
       let identity
       try {
         if(!deviceIdentityPromise||Date.now()-deviceIdentityReadAt>60000){deviceIdentityReadAt=Date.now();deviceIdentityPromise=readIdentity()}

@@ -8,7 +8,7 @@ function response(body,status=200){return new Response(JSON.stringify(body),{sta
 
 describe('local browser bridge authorization',()=>{
  it('accepts a valid token only when its Supabase profile is active',async()=>{
-  const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,status:'active'}]))
+  const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,role:'admin',status:'active'}]))
   const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock})
   await expect(authorize('Bearer fixture-token')).resolves.toEqual(activeUser)
   expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -47,6 +47,20 @@ describe('local browser bridge authorization',()=>{
   expect(query.searchParams.get('select')).toContain('device_cpu_serial')
   expect(query.searchParams.get('select')).toContain('device_mac_addresses')
  })
+ it('rejects an unbound ordinary account without reading device identity',async()=>{
+  const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,role:'user',status:'active'}]))
+  const readDeviceIdentityImpl=vi.fn()
+  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDeviceIdentityImpl})
+  await expect(authorize('Bearer fixture-token')).rejects.toMatchObject({status:403,message:expect.stringContaining('尚未绑定电脑')})
+  expect(readDeviceIdentityImpl).not.toHaveBeenCalled()
+ })
+ it('allows an unbound administrator',async()=>{
+  const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,role:'admin',status:'active'}]))
+  const readDeviceIdentityImpl=vi.fn()
+  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDeviceIdentityImpl})
+  await expect(authorize('Bearer fixture-token')).resolves.toEqual(activeUser)
+  expect(readDeviceIdentityImpl).not.toHaveBeenCalled()
+ })
  it('rejects a bound account when the CPU or all registered MAC addresses differ',async()=>{
   const registered={id:activeUser.id,status:'active',device_cpu_serial:'ABCD1234',device_mac_addresses:['AABBCCDDEEFF']}
   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([registered]))
@@ -77,12 +91,13 @@ describe('本机服务账号使用期限',()=>{
  ])('%s',async(_name,access_starts_at,access_expires_at,allowed)=>{
   const clock=vi.spyOn(Date,'now').mockReturnValue(now)
   try{
-   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,status:'active',access_starts_at,access_expires_at}]))
+   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,role:'admin',status:'active',access_starts_at,access_expires_at}]))
    const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock})
    if(allowed)await expect(authorize('Bearer fixture-token')).resolves.toEqual(activeUser)
    else await expect(authorize('Bearer fixture-token')).rejects.toMatchObject({status:403})
    const query=new URL(fetchMock.mock.calls[1][0])
-   expect(query.searchParams.get('select')).toContain('access_starts_at')
+   expect(query.searchParams.get('select')).toContain('role')
+  expect(query.searchParams.get('select')).toContain('access_starts_at')
    expect(query.searchParams.get('select')).toContain('access_expires_at')
   }finally{clock.mockRestore()}
  })

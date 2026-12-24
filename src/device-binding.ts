@@ -10,7 +10,6 @@ export function normalizeMacAddress(value:unknown){
 export function normalizeMacAddresses(value:unknown){return Array.isArray(value)?[...new Set(value.map(normalizeMacAddress).filter(Boolean))].sort():[]}
 export function hasDeviceBinding(binding:DeviceBinding|null|undefined){return !!binding?.device_cpu_serial||!!binding?.device_mac_addresses?.length}
 export function deviceBindingMatches(binding:DeviceBinding,identity:DeviceIdentity){
- if(!hasDeviceBinding(binding))return true
  const cpu=normalizeCpuSerial(binding.device_cpu_serial),registered=normalizeMacAddresses(binding.device_mac_addresses)
  return !!cpu&&cpu===normalizeCpuSerial(identity.cpuSerial)&&registered.length>0&&normalizeMacAddresses(identity.macAddresses).some(mac=>registered.includes(mac))
 }

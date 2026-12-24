@@ -42,7 +42,6 @@ function normalizeMacAddresses(values) {
 function deviceBindingMatches(binding, identity) {
   const cpuSerial = normalizeCpuSerial(binding?.cpuSerial)
   const macAddresses = normalizeMacAddresses(binding?.macAddresses)
-  if (!cpuSerial && macAddresses.length === 0) return true
   if (!cpuSerial || macAddresses.length === 0) return false
   if (cpuSerial !== normalizeCpuSerial(identity?.cpuSerial)) return false
   const current = new Set(normalizeMacAddresses(identity?.macAddresses))

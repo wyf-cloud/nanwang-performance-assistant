@@ -14,7 +14,7 @@ describe('设备身份读取与绑定校验',()=>{
   expect(deviceBindingMatches(binding,{cpuSerial:'abcd1234',macAddresses:['aa-bb-cc-dd-ee-ff']})).toBe(true)
   expect(deviceBindingMatches(binding,{cpuSerial:'ffff1234',macAddresses:['aa-bb-cc-dd-ee-ff']})).toBe(false)
   expect(deviceBindingMatches(binding,{cpuSerial:'abcd1234',macAddresses:['001122334466']})).toBe(false)
-  expect(deviceBindingMatches({cpuSerial:null,macAddresses:null},{cpuSerial:'x',macAddresses:[]})).toBe(true)
+  expect(deviceBindingMatches({cpuSerial:null,macAddresses:null},{cpuSerial:'x',macAddresses:[]})).toBe(false)
  })
  it('在 Windows 上解析 PowerShell 的设备信息 JSON',async()=>{
   const execute=vi.fn().mockResolvedValue({stdout:JSON.stringify({cpuSerial:' abcd1234 ',macAddresses:['aa-bb-cc-dd-ee-ff','001122334455']})})

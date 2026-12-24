@@ -60,8 +60,9 @@ async function loadProfile(nextUser=user.value,preserveOnError=false){
    throw profileError
   }
   const candidate=data as Profile
-  if(hasDeviceBinding(candidate)){
+  if(candidate.role!=='admin'){
    try{
+    if(!hasDeviceBinding(candidate))throw Error('该账号尚未绑定电脑，请联系管理员完成设备绑定。')
     // Pass the known token directly to avoid calling Auth while processing its state event.
     const identity=await getDeviceIdentity(session.value?.access_token)
     if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
@@ -72,6 +73,8 @@ async function loadProfile(nextUser=user.value,preserveOnError=false){
     try{await signOut()}catch{/* Local state has already been cleared. */}
     throw deviceError
    }
+  }else{
+   setCurrentDevice(null)
   }
   if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
   profile.value=candidate

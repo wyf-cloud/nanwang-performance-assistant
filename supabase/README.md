@@ -10,7 +10,7 @@
 2. 在 Supabase Dashboard 的 Authentication > Users 创建首个用户。当前账号列表为空，所以第一名管理员尚未建立。
 3. 在 SQL Editor 执行 `bootstrap-first-admin.sql`，把占位邮箱替换成刚创建用户的邮箱。脚本只会在恰好更新一条记录时提交。
 4. 关闭公开邮箱注册。其后账号由平台管理后台创建。
-5. 部署 `admin-users`、`admin-create-user`、`admin-user-action`、`write-operation-log` 四个 Edge Functions。设备绑定校验依赖 `admin-user-action`、`write-operation-log` 和 `_shared/device.ts` 的最新代码。`SUPABASE_SERVICE_ROLE_KEY` 只保存在 Supabase Function secrets 中。
+5. 部署 `admin-users`、`admin-create-user`、`admin-user-action`、`write-operation-log` 四个 Edge Functions。普通账号必须先完成 CPU 序列号和至少一个物理网卡 MAC 绑定，登录与连接器请求都会校验。管理员免设备绑定校验。`SUPABASE_SERVICE_ROLE_KEY` 只保存在 Supabase Function secrets 中。
 
 ## 本地运行
 

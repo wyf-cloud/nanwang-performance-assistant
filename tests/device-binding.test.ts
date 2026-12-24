@@ -6,6 +6,7 @@ afterEach(()=>setCurrentDevice(null))
 describe('网页与云端设备条件',()=>{
  it('CPU 和至少一个物理 MAC 必须同时匹配',()=>{
   expect(deviceBindingMatches(binding,{cpuSerial:' abcd1234 ',macAddresses:['aa-bb-cc-dd-ee-ff']})).toBe(true)
+  expect(deviceBindingMatches({device_cpu_serial:null,device_mac_addresses:null},{cpuSerial:'ABCD1234',macAddresses:['AABBCCDDEEFF']})).toBe(false)
   expect(deviceBindingMatches(binding,{cpuSerial:'FFFF1234',macAddresses:['AABBCCDDEEFF']})).toBe(false)
   expect(deviceBindingMatches(binding,{cpuSerial:'ABCD1234',macAddresses:['001122334466']})).toBe(false)
   expect(deviceBindingMatches({device_cpu_serial:'ABCD1234'},{cpuSerial:'ABCD1234',macAddresses:[]})).toBe(false)
@@ -19,6 +20,7 @@ describe('网页与云端设备条件',()=>{
  })
  it('云端管理员接口拒绝缺失、错误和超长设备头',()=>{
   expect(requestDeviceMatches(binding,new Headers())).toBe(false)
+  expect(requestDeviceMatches({device_cpu_serial:null,device_mac_addresses:null},new Headers())).toBe(false)
   const headers=new Headers({'x-nw-device-cpu':'ABCD1234','x-nw-device-macs':'001122334455'})
   expect(requestDeviceMatches(binding,headers)).toBe(true)
   headers.set('x-nw-device-cpu','F'.repeat(129));expect(requestDeviceMatches(binding,headers)).toBe(false)
