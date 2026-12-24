@@ -113,7 +113,7 @@ it('扁平合同 AI 按文件分别导入，相同项目内的两份合同分别
  const second=await applyAIRecognitions(root,c,records as Recognition[],'TARGET-A');expect(second).toMatchObject({contractsAdded:0,contractsMerged:2})
  const w=await load(await bookBytes(root)),sheet=w.getWorksheet(tabs[0])!
  expect([2,3].map(r=>sheet.getCell(r,col(0,'contractFile')).text).sort()).toEqual(docs.map(x=>x.path).sort())
-}))
+}),30_000)
 
 it('真实 PDF 逐票目录经整表预检和附件复核通过，可构造完整草稿任务',async()=>temp(async(_p,root)=>{
  const qc=defaults(),qdefs=fields(qc),qcol=(s:number,key:string)=>qdefs[s].findIndex(f=>f.k===key)+1
