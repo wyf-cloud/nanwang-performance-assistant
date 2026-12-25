@@ -25,6 +25,7 @@ export interface BrowserStatus {
 }
 
 export type BrowserErrorKind='network'|'timeout'|'cancelled'|'session'|'account-disabled'|'account-expired'|'account-not-started'|'forbidden'|'incompatible'|'invalid-response'|'service'|'operation'
+type LoopbackRequestInit=RequestInit&{targetAddressSpace?:'loopback'}
 
 export class BrowserRequestError extends Error {
  constructor(public readonly kind:BrowserErrorKind,message:string,public readonly status?:number){super(message);this.name='BrowserRequestError'}
@@ -86,7 +87,8 @@ async function request<T>(path:string,init?:RequestInit,accessToken?:string):Pro
  // Status authorization can involve two cloud requests. Browser actions may also upload attachments.
  const timer=setTimeout(()=>{timedOut=true;controller.abort()},path==='/api/browser/status'?25000:path==='/api/device/identity'?30000:120000)
  try{
-  const response=await fetch(bridgeUrl+path,{...init,headers,cache:'no-store',signal:controller.signal})
+  const requestInit:LoopbackRequestInit={...init,headers,cache:'no-store',signal:controller.signal,targetAddressSpace:'loopback'}
+  const response=await fetch(bridgeUrl+path,requestInit)
   let result:unknown
   try{result=await response.json()}catch(e){
    if(controller.signal.aborted)throw e

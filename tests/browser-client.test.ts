@@ -17,6 +17,7 @@ describe('本机浏览器通信',()=>{
   expect((await openDedicatedBrowser()).currentPageId).toBe('page-1')
   expect(fetchMock.mock.calls[1][1]).toMatchObject({method:'POST'})
   expect(new Headers(fetchMock.mock.calls[0][1].headers).get('authorization')).toBe('Bearer fixture-access-token')
+  expect(fetchMock.mock.calls[0][1]).toMatchObject({targetAddressSpace:'loopback'})
  })
  it('将附件转换为带文件名和媒体类型的 Base64 消息',async()=>{
   const fetchMock=vi.fn()
