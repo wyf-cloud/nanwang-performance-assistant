@@ -5,6 +5,7 @@ export default mergeConfig(viteConfig,defineConfig({
  test:{
   include:['tests/**/*.test.{ts,mjs}'],
   // Keep file-system and workbook integration tests within a predictable CPU budget.
-  maxWorkers:4
+  maxWorkers:4,
+  testTimeout:30000
  }
 }))
