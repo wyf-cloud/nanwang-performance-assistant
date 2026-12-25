@@ -1,8 +1,8 @@
 import {computed,ref,shallowRef} from 'vue'
 import type {Session,User} from '@supabase/supabase-js'
 import {requireSupabase,supabaseConfigured} from '../supabase'
-import {getDeviceIdentity} from '../browser-client'
-import {deviceBindingMatches,hasDeviceBinding,setCurrentDevice} from '../device-binding'
+import {authenticateBoundDevice} from '../device-auth'
+import {clearDeviceSession,getDeviceSessionExpiresAt} from '../device-binding'
 
 export type ProfileStatus='pending'|'active'|'disabled'|'rejected'|'deleted'
 export type ProfileRole='user'|'reviewer'|'admin'
@@ -23,6 +23,7 @@ export interface Profile{
  access_expires_at:string|null
  device_cpu_serial:string|null
  device_mac_addresses:string[]|null
+ device_public_key?:string|null
 }
 
 const user=shallowRef<User|null>(null)
@@ -62,19 +63,21 @@ async function loadProfile(nextUser=user.value,preserveOnError=false){
   const candidate=data as Profile
   if(candidate.role!=='admin'){
    try{
-    if(!hasDeviceBinding(candidate))throw Error('该账号尚未绑定电脑，请联系管理员完成设备绑定。')
-    // Pass the known token directly to avoid calling Auth while processing its state event.
-    const identity=await getDeviceIdentity(session.value?.access_token)
+    if(!candidate.device_public_key)throw Error('该账号尚未绑定电脑密钥，请联系管理员完成设备绑定。')
+    if(getDeviceSessionExpiresAt()<=Date.now()+30*60*1000){
+     const accessToken=session.value?.access_token
+     if(!accessToken)throw Error('登录状态已失效，请重新登录。')
+     await authenticateBoundDevice(accessToken)
+    }
     if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
-    if(!deviceBindingMatches(candidate,identity))throw Error('设备绑定校验失败，此账号只能在登记的电脑上登录。')
-    setCurrentDevice(identity)
    }catch(deviceError){
     if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
+    clearDeviceSession()
     try{await signOut()}catch{/* Local state has already been cleared. */}
     throw deviceError
    }
   }else{
-   setCurrentDevice(null)
+   clearDeviceSession()
   }
   if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
   profile.value=candidate
@@ -89,8 +92,8 @@ async function applySession(nextSession:Session|null){
  const sameUser=user.value?.id===nextUser?.id
  session.value=nextSession
  user.value=nextUser
- if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;setCurrentDevice(null);return null}
- if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null;setCurrentDevice(null)}
+ if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession();return null}
+ if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession()}
  if(sameUser&&profile.value)return profile.value
  return loadProfile(nextUser)
 }
@@ -181,7 +184,7 @@ async function signOut(){
  sessionRevision++
  profileGeneration++
  profileRequest=undefined
- session.value=null;user.value=null;profile.value=null;setCurrentDevice(null)
+ session.value=null;user.value=null;profile.value=null;clearDeviceSession()
  if(!supabaseConfigured)return
  const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
  if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw Error(userErrorMessage(signOutError))}
@@ -204,11 +207,11 @@ async function invokeAdmin<T>(functionName:string,body:Record<string,unknown>={}
 }
 
 export interface AdminUser extends Profile{email_confirmed_at:string|null}
-export interface DeviceBindingInput{cpuSerial:string|null,macAddresses:string[]|null}
+export interface DevicePublicKeyInput{publicKey:string|null}
 export async function adminListUsers(){return invokeAdmin<{users:AdminUser[]}>('admin-users').then(x=>x.users)}
 export async function adminCreateUser(input:{email:string,password:string,displayName:string,department?:string,role?:ProfileRole,active?:boolean,accessStartsAt?:string|null,accessExpiresAt?:string|null}){return invokeAdmin<{user:AdminUser}>('admin-create-user',input).then(x=>x.user)}
 export async function adminResetPassword(userId:string,password:string){return invokeAdmin<{warning?:string}>('admin-user-action',{userId,action:'reset-password',password})}
-export async function adminSetDeviceBinding(userId:string,binding:DeviceBindingInput){return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action:'set-device-binding',...binding}).then(x=>x.user)}
+export async function adminSetDevicePublicKey(userId:string,publicKey:string|null){return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action:'set-device-public-key',publicKey}).then(x=>x.user)}
 export async function adminUserAction(userId:string,action:'approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'delete',role?:ProfileRole,validity?:{accessStartsAt:string|null,accessExpiresAt:string|null}){
  return invokeAdmin<{user:AdminUser}>('admin-user-action',{userId,action,role,...validity}).then(x=>x.user)
 }
@@ -239,7 +242,7 @@ export function disposeAuth(){
  profileGeneration++
  initialized.value=false
  loading.value=true
- session.value=null;user.value=null;profile.value=null;setCurrentDevice(null)
+ session.value=null;user.value=null;profile.value=null;clearDeviceSession()
 }
 
 export function userErrorMessage(e:unknown){

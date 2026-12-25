@@ -38,14 +38,13 @@ describe('local browser bridge authorization',()=>{
   await expect(authorize('Bearer fixture-token')).rejects.toMatchObject({status:503})
   expect(fetchMock).not.toHaveBeenCalled()
  })
- it('allows a bound account only when CPU and at least one registered MAC match',async()=>{
-  const registered={id:activeUser.id,status:'active',device_cpu_serial:'ABCD1234',device_mac_addresses:['AABBCCDDEEFF','001122334455']}
+ it('allows a key-bound account when the connector public key matches',async()=>{
+  const publicKey='A'.repeat(120),registered={id:activeUser.id,role:'user',status:'active',device_public_key:publicKey}
   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([registered]))
-  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDeviceIdentityImpl:async()=>({cpuSerial:'abcd1234',macAddresses:['aa-bb-cc-dd-ee-ff']})})
+  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDevicePublicKeyImpl:async()=>publicKey})
   await expect(authorize('Bearer fixture-token')).resolves.toEqual(activeUser)
   const query=new URL(fetchMock.mock.calls[1][0])
-  expect(query.searchParams.get('select')).toContain('device_cpu_serial')
-  expect(query.searchParams.get('select')).toContain('device_mac_addresses')
+  expect(query.searchParams.get('select')).toContain('device_public_key')
  })
  it('rejects an unbound ordinary account without reading device identity',async()=>{
   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([{id:activeUser.id,role:'user',status:'active'}]))
@@ -61,11 +60,11 @@ describe('local browser bridge authorization',()=>{
   await expect(authorize('Bearer fixture-token')).resolves.toEqual(activeUser)
   expect(readDeviceIdentityImpl).not.toHaveBeenCalled()
  })
- it('rejects a bound account when the CPU or all registered MAC addresses differ',async()=>{
-  const registered={id:activeUser.id,status:'active',device_cpu_serial:'ABCD1234',device_mac_addresses:['AABBCCDDEEFF']}
+ it('rejects a key-bound account when the connector public key differs',async()=>{
+  const registered={id:activeUser.id,role:'user',status:'active',device_public_key:'A'.repeat(120)}
   const fetchMock=vi.fn().mockResolvedValueOnce(response(activeUser)).mockResolvedValueOnce(response([registered]))
-  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDeviceIdentityImpl:async()=>({cpuSerial:'FFFF1234',macAddresses:['aa-bb-cc-dd-ee-ff']})})
-  await expect(authorize('Bearer fixture-token')).rejects.toMatchObject({status:403,message:expect.stringContaining('设备绑定校验失败')})
+  const authorize=createBridgeAuthorizer({...settings,fetchImpl:fetchMock,readDevicePublicKeyImpl:async()=>'B'.repeat(120)})
+  await expect(authorize('Bearer fixture-token')).rejects.toMatchObject({status:403,message:expect.stringContaining('设备密钥')})
  })
  it('rejects an invalid or expired session',async()=>{
   const fetchMock=vi.fn().mockResolvedValueOnce(response({message:'invalid'},401))

@@ -1,7 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
-import deviceIdentity from './device-identity.cjs'
-const {deviceBindingMatches,readDeviceIdentity}=deviceIdentity
+
 
 function failure(status, message) {
   const error = new Error(message)
@@ -9,12 +8,9 @@ function failure(status, message) {
   return error
 }
 
-export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl = globalThis.fetch, readDeviceIdentityImpl = readDeviceIdentity}) {
+export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl = globalThis.fetch, readDevicePublicKeyImpl = async()=>''}) {
   const baseUrl = String(supabaseUrl || '').trim().replace(/\/+$/, '')
   const key = String(publishableKey || '').trim()
-  const readIdentity = readDeviceIdentityImpl
-  let deviceIdentityPromise
-  let deviceIdentityReadAt=0
 
   return async function authorizeBridgeRequest(authorization) {
     if (!baseUrl || !key) throw failure(503, '本机桥接尚未配置 Supabase。请检查本机环境配置。')
@@ -34,7 +30,7 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     try { user = await authResponse.json() } catch { throw failure(503, 'Supabase 返回了无效的登录信息。') }
     if (!user || typeof user.id !== 'string' || !user.id) throw failure(401, '登录已失效，请重新登录。')
 
-    const query = new URLSearchParams({select: 'id,role,status,access_starts_at,access_expires_at,device_cpu_serial,device_mac_addresses', id: `eq.${user.id}`})
+    const query = new URLSearchParams({select: 'id,role,status,access_starts_at,access_expires_at,device_public_key', id: `eq.${user.id}`})
     let profileResponse
     try {
       profileResponse = await fetchImpl(`${baseUrl}/rest/v1/profiles?${query}`, {headers, cache: 'no-store', signal: AbortSignal.timeout(10000)})
@@ -53,15 +49,13 @@ export function createBridgeAuthorizer({supabaseUrl, publishableKey, fetchImpl =
     if (starts !== null && (!Number.isFinite(starts) || now < starts)) throw failure(403, '此账号尚未到开始使用时间。')
     if (expires !== null && (!Number.isFinite(expires) || now >= expires)) throw failure(403, '此账号使用期限已到，请联系管理员续期。')
     if (profile.role !== 'admin') {
-      if (!profile.device_cpu_serial || !Array.isArray(profile.device_mac_addresses) || profile.device_mac_addresses.length === 0) {
-        throw failure(403, '该账号尚未绑定电脑，请联系管理员完成设备绑定。')
+      if (typeof profile.device_public_key !== 'string' || !profile.device_public_key) {
+        throw failure(403, '该账号尚未绑定电脑密钥，请联系管理员完成设备绑定。')
       }
-      let identity
-      try {
-        if(!deviceIdentityPromise||Date.now()-deviceIdentityReadAt>60000){deviceIdentityReadAt=Date.now();deviceIdentityPromise=readIdentity()}
-        identity = await deviceIdentityPromise
-      } catch (error) { deviceIdentityPromise=undefined; throw failure(503, error?.message || '读取本机设备信息失败。') }
-      if (!deviceBindingMatches({cpuSerial:profile.device_cpu_serial,macAddresses:profile.device_mac_addresses},identity)) throw failure(403, '设备绑定校验失败，此账号只能在登记的电脑上使用。')
+      let publicKey
+      try { publicKey = await readDevicePublicKeyImpl() }
+      catch (error) { throw failure(503, error?.message || '读取本机设备密钥失败，请重新打开连接器。') }
+      if (publicKey !== profile.device_public_key) throw failure(403, '本机设备密钥与账号绑定不一致。')
     }
     return user
   }

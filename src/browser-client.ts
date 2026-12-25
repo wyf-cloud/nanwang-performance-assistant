@@ -45,6 +45,7 @@ export function parseBrowserError(error:unknown,status?:number):BrowserRequestEr
  if(/access[_ -]?not[_ -]?started|account[_ -]?not[_ -]?started|尚未.*(开始|生效)|未到.*(开始|使用)|未.*开始.*时间/i.test(text))return new BrowserRequestError('account-not-started','账号尚未到开始使用时间，请核对使用期限或联系管理员。',status)
  if(/account[_ -]?(disabled|inactive)|账号.*(禁用|停用|未启用)|账户.*(禁用|停用|未启用)/i.test(text))return new BrowserRequestError('account-disabled','账号当前未启用或已停用，请联系管理员。',status)
  if(status===403&&/设备绑定校验失败/.test(message))return new BrowserRequestError('forbidden',message,status)
+ if(status===403&&/设备密钥/.test(message))return new BrowserRequestError('forbidden',message,status)
  if(status===403)return new BrowserRequestError('forbidden','本机连接器拒绝了访问，请检查账号权限及当前平台网址是否在允许范围内。',status)
  if(status===404||status===405||status===426||/incompatible|upgrade_required|版本.*(不匹配|过旧)|仍是旧版/i.test(text))return new BrowserRequestError('incompatible','本机连接器接口或版本不匹配，请检查连接器版本并更新后重试。',status)
  if(object.name==='TimeoutError'||code==='timeout')return new BrowserRequestError('timeout','本机连接器响应超时，请检查运行状态后刷新页面列表。',status)
@@ -111,10 +112,11 @@ function validateBrowserStatus(status:BrowserStatus){
  if(status.product!==undefined&&status.product!=='nanwang-connector')throw parseBrowserError({code:'upgrade_required'})
  return status
 }
-export async function getDeviceIdentity(accessToken?:string){
- const identity=await request<DeviceIdentity>('/api/device/identity',undefined,accessToken)
- if(!identity||!normalizeCpuSerial(identity.cpuSerial)||!Array.isArray(identity.macAddresses)||!normalizeMacAddresses(identity.macAddresses).length||identity.macAddresses.some(value=>!normalizeMacAddresses([value]).length))throw parseBrowserError({code:'invalid_response'})
- return {cpuSerial:normalizeCpuSerial(identity.cpuSerial),macAddresses:normalizeMacAddresses(identity.macAddresses)}
+export async function signDeviceChallenge(challenge:string,accessToken?:string){
+ if(typeof challenge!=='string'||challenge.length<40||challenge.length>100)throw parseBrowserError({code:'invalid_response'})
+ const result=await request<{signature:string}>('/api/device/sign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({challenge})},accessToken)
+ if(typeof result?.signature!=='string'||!/^[A-Za-z0-9_-]{80,100}$/.test(result.signature))throw parseBrowserError({code:'invalid_response'})
+ return result.signature
 }
 export async function getBrowserStatus(options?:{signal?:AbortSignal}){return validateBrowserStatus(await request<BrowserStatus>('/api/browser/status',{signal:options?.signal}))}
 export async function openDedicatedBrowser(){return validateBrowserStatus(await request<BrowserStatus>('/api/browser/open',{method:'POST'}))}

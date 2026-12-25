@@ -5,10 +5,12 @@ import {createServer} from 'node:http'
 import {spawn} from 'node:child_process'
 import {_electron} from 'playwright'
 const at=process.argv.indexOf('--payload')
-const payload=at>=0?path.resolve(process.argv[at+1]):JSON.parse(await readFile('outputs/installer/build-result.json','utf8')).payload
+const pkg=JSON.parse(await readFile('package.json','utf8'))
+const buildResult=path.join('outputs','installer','v'+pkg.version,'build-result.json')
+const payload=at>=0?path.resolve(process.argv[at+1]):JSON.parse(await readFile(buildResult,'utf8')).payload
 const executablePath=path.join(payload,'desktop','NanwangConnector.exe')
 const manifest=JSON.parse(await readFile(path.join(payload,'app','connector-manifest.json'),'utf8'))
-const out=path.resolve('outputs/installer/desktop-qa-'+Date.now())
+const out=path.resolve('outputs','connector-qa','v'+pkg.version,'desktop-qa-'+Date.now())
 await mkdir(out,{recursive:true})
 const checks=[]
 const pass=message=>{checks.push(message);console.log('通过 '+message)}
@@ -51,7 +53,7 @@ for(const mode of ['ready','legacy','offline','start']){
    const documents=path.join(out,'device-report-documents')
    await mkdir(documents,{recursive:true})
    await app.evaluate(({app},folder)=>app.setPath('documents',folder),documents)
-   const exportButton=page.getByRole('button',{name:'导出设备信息到记事本',exact:true})
+   const exportButton=page.getByRole('button',{name:'导出设备绑定码到记事本',exact:true})
    assert.equal(await exportButton.isEnabled(),true)
    await exportButton.click()
    await page.getByText('设备信息已在记事本中打开，请将报告文件发送给管理员。',{exact:true}).waitFor({timeout:20000})

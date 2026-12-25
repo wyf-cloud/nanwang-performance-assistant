@@ -6,11 +6,11 @@
 
 目标项目是 `nanwang-performance`。数据库迁移通过版本化脚本维护，Edge Functions 会在每次请求时重新验证登录会话和管理员权限。
 
-1. 依次应用 `migrations/202612220001_auth_and_audit.sql`、`migrations/202612220002_service_role_access.sql`、`migrations/202612220003_protect_last_admin.sql`、`migrations/202612220004_atomic_admin_actions.sql`、`migrations/202612230001_account_access_windows.sql` 和 `migrations/202612240001_device_binding.sql`。设备绑定迁移会增加 `device_cpu_serial`、`device_mac_addresses` 字段，并限制管理员设置与普通业务请求。
+1. 依次应用 `migrations/202612220001_auth_and_audit.sql`、`migrations/202612220002_service_role_access.sql`、`migrations/202612220003_protect_last_admin.sql`、`migrations/202612220004_atomic_admin_actions.sql`、`migrations/202612230001_account_access_windows.sql` 和 `migrations/202612240001_device_binding.sql`、`migrations/202612250001_device_key_binding.sql`。最新设备绑定使用连接器生成的 ECDSA P-256 公钥，私钥由 Windows DPAPI 保护并留在绑定电脑。每个普通账号只有一个公钥，管理员重新绑定后旧电脑失效。
 2. 在 Supabase Dashboard 的 Authentication > Users 创建首个用户。当前账号列表为空，所以第一名管理员尚未建立。
 3. 在 SQL Editor 执行 `bootstrap-first-admin.sql`，把占位邮箱替换成刚创建用户的邮箱。脚本只会在恰好更新一条记录时提交。
 4. 关闭公开邮箱注册。其后账号由平台管理后台创建。
-5. 部署 `admin-users`、`admin-create-user`、`admin-user-action`、`write-operation-log` 四个 Edge Functions。普通账号必须先完成 CPU 序列号和至少一个物理网卡 MAC 绑定，登录与连接器请求都会校验。管理员免设备绑定校验。`SUPABASE_SERVICE_ROLE_KEY` 只保存在 Supabase Function secrets 中。
+5. 部署 `admin-users`、`admin-create-user`、`admin-user-action`、`write-operation-log` 和 `device-auth` Edge Functions。普通账号登录时由连接器签署一次性挑战，服务端校验后发放短期设备会话。管理员免设备密钥校验。先执行全部数据库迁移，再部署 Functions，最后发布网页与新版连接器。旧连接器不包含签名通道，需重新安装新版。`SUPABASE_SERVICE_ROLE_KEY` 只保存在 Supabase Function secrets 中。
 
 ## 本地运行
 

@@ -2,9 +2,7 @@
 import {computed,ref,onMounted} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {RefreshCw,ShieldCheck,UserCheck,UserX,X} from 'lucide-vue-next'
-import {adminSetDeviceBinding,authErrorMessage,useAuth,type AdminUser, type ProfileRole} from './auth/auth'
-import {getDeviceIdentity} from './browser-client'
-import {deviceBindingMatches,setCurrentDevice} from './device-binding'
+import {adminSetDevicePublicKey,authErrorMessage,useAuth,type AdminUser, type ProfileRole} from './auth/auth'
 
 const emit=defineEmits<{close:[]}>()
 const auth=useAuth()
@@ -25,7 +23,7 @@ const validityBusy=ref(false)
 const deviceUser=ref<AdminUser>()
 const deviceError=ref('')
 const deviceBusy=ref(false)
-const deviceForm=ref({cpuSerial:'',macAddresses:''})
+const deviceForm=ref({publicKey:''})
 const newUser=ref({email:'',password:'',displayName:'',department:'',role:'user' as ProfileRole,active:true,accessStartsAt:'',accessExpiresAt:''})
 const filtered=computed(()=>users.value.filter(user=>
  (!status.value||user.status===status.value)&&(!role.value||user.role===role.value)&&(!filter.value||[user.email,user.display_name,user.department||''].join(' ').toLowerCase().includes(filter.value.toLowerCase()))
@@ -79,31 +77,18 @@ async function saveValidity(){
  catch(e){validityError.value=authErrorMessage(e)}finally{validityBusy.value=false}
 }
 function validityText(user:AdminUser){if(!user.access_starts_at&&!user.access_expires_at)return '长期有效';return `${user.access_starts_at?date(user.access_starts_at):'立即生效'} 至 ${user.access_expires_at?date(user.access_expires_at):'长期'}`}
-function editDeviceBinding(user:AdminUser){deviceUser.value=user;deviceError.value='';deviceForm.value={cpuSerial:user.device_cpu_serial||'',macAddresses:(user.device_mac_addresses||[]).join('\n')}}
+function editDeviceBinding(user:AdminUser){deviceUser.value=user;deviceError.value='';deviceForm.value={publicKey:user.device_public_key||''}}
 async function saveDeviceBinding(){
  const target=deviceUser.value;if(!target)return
  deviceError.value=''
- const cpuSerial=deviceForm.value.cpuSerial.trim().replace(/\s+/g,'').toUpperCase()
- const entries=deviceForm.value.macAddresses.split(/[\s,;，；]+/).filter(Boolean)
- const normalized=entries.map(value=>value.replace(/[:-]/g,'').toUpperCase())
- const macAddresses=[...new Set(normalized)]
- if(!cpuSerial&&!macAddresses.length){
-  try{await ElMessageBox.confirm(`确认解除 ${target.email} 的电脑绑定吗？解除后该账号的设备限制将取消。`,'解除电脑绑定',{type:'warning',confirmButtonText:'解除绑定',cancelButtonText:'保留绑定'})}catch{return}
-  deviceBusy.value=true
-  try{await adminSetDeviceBinding(target.id,{cpuSerial:null,macAddresses:null});ElMessage.success('已清除设备绑定');deviceUser.value=undefined;await load()}catch(e){deviceError.value=authErrorMessage(e)}finally{deviceBusy.value=false}
-  return
+ const publicKey=deviceForm.value.publicKey.replace(/\s+/g,'')
+ if(publicKey&&!/^[A-Za-z0-9+/]{80,512}={0,2}$/.test(publicKey)){deviceError.value='设备绑定码格式无效，请粘贴连接器报告中的完整设备公钥。';return}
+ if(!publicKey){
+  try{await ElMessageBox.confirm(`确认解除 ${target.email} 的电脑绑定吗？解除后普通账号将不能登录，直到重新绑定设备。`,'解除电脑绑定',{type:'warning',confirmButtonText:'解除绑定',cancelButtonText:'保留绑定'})}catch{return}
  }
- if(!cpuSerial||!macAddresses.length){deviceError.value='CPU序列号和至少一个MAC地址都需要填写。';return}
- if(!/^[0-9A-Z._-]{1,128}$/.test(cpuSerial)){deviceError.value='请按报告填写CPU序列号，最多128个字母、数字或连接符。';return}
- if(macAddresses.length>32||normalized.some(value=>!/^[0-9A-F]{12}$/.test(value)||value==='000000000000'||value==='FFFFFFFFFFFF')){deviceError.value='MAC地址格式无效，请填写完整的12位十六进制地址，每个网卡一行。';return}
  deviceBusy.value=true
- try{
-  if(target.id===auth.user.value?.id){
-   const identity=await getDeviceIdentity()
-   if(!deviceBindingMatches({device_cpu_serial:cpuSerial,device_mac_addresses:macAddresses},identity))throw Error('管理员自己的账号须绑定当前电脑，请核对本机导出的设备信息。')
-   setCurrentDevice(identity)
-  }
-  await adminSetDeviceBinding(target.id,{cpuSerial,macAddresses});ElMessage.success('设备绑定已保存');deviceUser.value=undefined;await load()}catch(e){deviceError.value=authErrorMessage(e)}finally{deviceBusy.value=false}
+ try{await adminSetDevicePublicKey(target.id,publicKey||null);ElMessage.success(publicKey?'设备密钥绑定已保存':'已清除设备密钥绑定');deviceUser.value=undefined;await load()}
+ catch(e){deviceError.value=authErrorMessage(e)}finally{deviceBusy.value=false}
 }
 
 function date(value:string|null){return value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—'}
@@ -119,10 +104,10 @@ onMounted(load)
       <div class="admin-toolbar"><button class="auth-primary" @click="showCreate=!showCreate"><UserCheck :size="16"/>添加账号</button><input v-model="filter" placeholder="搜索邮箱、姓名或部门"/><select v-model="status"><option value="">全部状态</option><option value="pending">待审核</option><option value="active">已启用</option><option value="disabled">已禁用</option><option value="rejected">已拒绝</option></select><select v-model="role"><option value="">全部角色</option><option value="user">普通用户</option><option value="reviewer">审核员</option><option value="admin">管理员</option></select><button class="auth-secondary" @click="load" :disabled="loading"><RefreshCw :size="16"/>刷新</button></div>
       <p v-if="error" class="admin-error">{{error}}</p>
       <form v-if="showCreate" class="create-user-form" @submit.prevent="createUser"><h3>直接创建账号</h3><div class="create-grid"><label>姓名<input v-model.trim="newUser.displayName" required/></label><label>部门或岗位<input v-model.trim="newUser.department"/></label><label>邮箱<input v-model.trim="newUser.email" type="email" required/></label><label>初始密码<input v-model="newUser.password" type="password" minlength="8" required/></label><label>角色<select v-model="newUser.role"><option value="user">普通用户</option><option value="reviewer">审核员</option><option value="admin">管理员</option></select></label><label class="create-check"><input v-model="newUser.active" type="checkbox"/>创建后立即启用</label><label>开始使用时间（留空表示立即）<input v-model="newUser.accessStartsAt" type="datetime-local"/></label><label>到期时间（留空表示长期）<input v-model="newUser.accessExpiresAt" type="datetime-local"/></label></div><p v-if="createError" class="admin-error">{{createError}}</p><div class="create-actions"><button type="button" class="auth-secondary" @click="showCreate=false">取消</button><button class="auth-primary" :disabled="createBusy">{{createBusy?'创建中…':'创建账号'}}</button></div></form>
-      <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>状态</th><th>角色</th><th>邮箱验证</th><th>注册时间</th><th>最近登录</th><th>使用期限</th><th>设备绑定</th><th>操作</th></tr></thead><tbody><tr v-for="user in filtered" :key="user.id"><td><b>{{user.display_name||'未填写姓名'}}</b><small>{{user.email}}</small><small v-if="user.department">{{user.department}}</small></td><td><span :class="['status-pill',user.status]">{{statusText(user.status)}}</span></td><td><select :value="user.role" :disabled="!!actionBusy" @change="action(user,'set-role',($event.target as HTMLSelectElement).value as ProfileRole)"><option value="user">普通用户</option><option value="reviewer">审核员</option><option value="admin">管理员</option></select></td><td>{{user.email_confirmed_at?'已验证':'未验证'}}</td><td>{{date(user.created_at)}}</td><td>{{date(user.last_login_at)}}</td><td><small>{{validityText(user)}}</small><button class="small-action good" :disabled="!!actionBusy" @click="editValidity(user)">设置期限</button></td><td><small>{{user.device_cpu_serial?'已绑定':'未绑定'}}</small><small v-if="user.device_mac_addresses?.length">{{user.device_mac_addresses.length}} 个网卡MAC</small><button class="small-action good" :disabled="!!actionBusy" @click="editDeviceBinding(user)">设置设备</button></td><td><div class="admin-actions"><button class="small-action good" :disabled="!!actionBusy" @click="resetUserPassword(user)">重设密码</button><button v-if="user.status==='pending'||user.status==='rejected'" class="small-action good" :disabled="!!actionBusy" @click="action(user,'approve')"><UserCheck :size="15"/>启用</button><button v-if="user.status==='pending'" class="small-action warn" :disabled="!!actionBusy" @click="action(user,'reject')"><UserX :size="15"/>拒绝</button><button v-if="user.status==='active'" class="small-action warn" :disabled="!!actionBusy" @click="action(user,'disable')"><UserX :size="15"/>禁用</button><button v-if="user.status==='disabled'" class="small-action good" :disabled="!!actionBusy" @click="action(user,'restore')"><UserCheck :size="15"/>恢复</button></div></td></tr><tr v-if="!filtered.length"><td colspan="9" class="admin-empty">{{loading?'加载中…':'暂无匹配用户'}}</td></tr></tbody></table></div>
+      <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>状态</th><th>角色</th><th>邮箱验证</th><th>注册时间</th><th>最近登录</th><th>使用期限</th><th>设备绑定</th><th>操作</th></tr></thead><tbody><tr v-for="user in filtered" :key="user.id"><td><b>{{user.display_name||'未填写姓名'}}</b><small>{{user.email}}</small><small v-if="user.department">{{user.department}}</small></td><td><span :class="['status-pill',user.status]">{{statusText(user.status)}}</span></td><td><select :value="user.role" :disabled="!!actionBusy" @change="action(user,'set-role',($event.target as HTMLSelectElement).value as ProfileRole)"><option value="user">普通用户</option><option value="reviewer">审核员</option><option value="admin">管理员</option></select></td><td>{{user.email_confirmed_at?'已验证':'未验证'}}</td><td>{{date(user.created_at)}}</td><td>{{date(user.last_login_at)}}</td><td><small>{{validityText(user)}}</small><button class="small-action good" :disabled="!!actionBusy" @click="editValidity(user)">设置期限</button></td><td><small>{{user.device_public_key?'已绑定设备密钥':'未绑定设备密钥'}}</small><button class="small-action good" :disabled="!!actionBusy" @click="editDeviceBinding(user)">设置设备</button></td><td><div class="admin-actions"><button class="small-action good" :disabled="!!actionBusy" @click="resetUserPassword(user)">重设密码</button><button v-if="user.status==='pending'||user.status==='rejected'" class="small-action good" :disabled="!!actionBusy" @click="action(user,'approve')"><UserCheck :size="15"/>启用</button><button v-if="user.status==='pending'" class="small-action warn" :disabled="!!actionBusy" @click="action(user,'reject')"><UserX :size="15"/>拒绝</button><button v-if="user.status==='active'" class="small-action warn" :disabled="!!actionBusy" @click="action(user,'disable')"><UserX :size="15"/>禁用</button><button v-if="user.status==='disabled'" class="small-action good" :disabled="!!actionBusy" @click="action(user,'restore')"><UserCheck :size="15"/>恢复</button></div></td></tr><tr v-if="!filtered.length"><td colspan="9" class="admin-empty">{{loading?'加载中…':'暂无匹配用户'}}</td></tr></tbody></table></div>
       <footer class="admin-footer">共 {{filtered.length}} 个用户 <span>管理员操作会写入审批日志。</span></footer>
       <div v-if="validityUser" class="validity-backdrop" role="dialog" aria-modal="true"><form class="validity-dialog" @submit.prevent="saveValidity"><h3>设置账号使用期限</h3><p>{{validityUser.email}}。留空开始时间表示立即生效，留空到期时间表示长期有效。</p><label>开始使用时间<input v-model="validityForm.accessStartsAt" type="datetime-local"/></label><label>到期时间<input v-model="validityForm.accessExpiresAt" type="datetime-local"/></label><p v-if="validityError" class="admin-error">{{validityError}}</p><div class="create-actions"><button type="button" class="auth-secondary" @click="validityUser=undefined">取消</button><button class="auth-primary" :disabled="validityBusy">{{validityBusy?'保存中…':'保存期限'}}</button></div></form></div>
-      <div v-if="deviceUser" class="validity-backdrop" role="dialog" aria-modal="true"><form class="validity-dialog device-dialog" @submit.prevent="saveDeviceBinding"><h3>设置电脑绑定</h3><p>{{deviceUser.email}}。用户可在南网连接器中点击“导出设备信息到记事本”，再把报告中的信息填入这里。</p><label>CPU序列号<input v-model.trim="deviceForm.cpuSerial" autocomplete="off" maxlength="128" placeholder="填写报告中的 CPU序列号"/></label><label>网卡MAC地址<textarea v-model="deviceForm.macAddresses" rows="5" placeholder="每行一个，例如 AA-BB-CC-DD-EE-FF" spellcheck="false"/></label><p class="device-note">至少填写一个MAC地址。登记多块网卡后，检测到任一已登记物理网卡即可通过校验。两项都清空并确认后可解除设备绑定。</p><p v-if="deviceError" class="admin-error">{{deviceError}}</p><div class="create-actions"><button type="button" class="auth-secondary" @click="deviceUser=undefined">取消</button><button class="auth-primary" :disabled="deviceBusy">{{deviceBusy?'保存中…':'保存绑定'}}</button></div></form></div>
+      <div v-if="deviceUser" class="validity-backdrop" role="dialog" aria-modal="true"><form class="validity-dialog device-dialog" @submit.prevent="saveDeviceBinding"><h3>设置电脑密钥绑定</h3><p>{{deviceUser.email}}。在目标电脑打开南网连接器，点击“导出设备绑定码到记事本”，把报告中的设备公钥粘贴到下面。每个账号只保留一个有效设备密钥，重新绑定后旧电脑立即失效。</p><label>设备公钥<textarea v-model="deviceForm.publicKey" rows=4 placeholder="粘贴报告中的设备公钥" spellcheck="false"/></label><p class="device-note">连接器把私钥保存在绑定电脑本机，后台只登记公钥。清空并保存会解除绑定。</p><p v-if="deviceError" class="admin-error">{{deviceError}}</p><div class="create-actions"><button type="button" class="auth-secondary" @click="deviceUser=undefined">取消</button><button class="auth-primary" :disabled="deviceBusy">{{deviceBusy?'保存中…':'保存绑定'}}</button></div></form></div>
     </section>
   </div>
 </template>

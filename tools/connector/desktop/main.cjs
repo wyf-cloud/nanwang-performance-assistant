@@ -1,4 +1,5 @@
-const {app, BrowserWindow, ipcMain, shell, utilityProcess, dialog} = require('electron')
+const {app, BrowserWindow, ipcMain, shell, utilityProcess, dialog, safeStorage} = require('electron')
+const {generateKeyPairSync,createSign} = require('node:crypto')
 const {spawn} = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -11,6 +12,8 @@ const appRoot = path.join(root, 'app')
 const port = Number(process.env.NW_BRIDGE_PORT || 5174)
 const logDir = process.env.NW_LOG_DIR || path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'NanwangPerformanceAssistant', 'logs')
 let window, worker, pending
+const deviceKeyFile=path.join(process.env.LOCALAPPDATA||app.getPath('userData'),'NanwangPerformanceAssistant','device-key.json')
+let deviceKeyCache
 let state = {kind:'checking', title:'正在检查本机连接', message:'检查完成后，您可以直接打开官网登录。', version:'', port, opened:false}
 app.setName('南网连接器')
 app.setPath('userData', process.env.NW_CONNECTOR_UI_DATA_DIR || path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'NanwangPerformanceAssistant', 'connector-ui'))
@@ -18,6 +21,43 @@ function log(text) {
   try { fs.mkdirSync(logDir,{recursive:true}); fs.appendFileSync(path.join(logDir,'connector-window.log'), new Date().toISOString()+' '+text+'\n') } catch {}
 }
 function publish(next) { state={...state,...next}; if(window&&!window.isDestroyed()) window.webContents.send('connector:state',state); return state }
+async function loadDeviceKeyPair(){
+  if(deviceKeyCache)return deviceKeyCache
+  if(!await safeStorage.isAsyncEncryptionAvailable())throw Error('Windows设备密钥加密服务不可用，无法创建本机绑定密钥。')
+  try{
+    const saved=JSON.parse(await fs.promises.readFile(deviceKeyFile,'utf8'))
+    const decrypted=await safeStorage.decryptStringAsync(Buffer.from(saved.encryptedPrivateKey,'base64'))
+    const privateKey=decrypted.result
+    if(saved.version!==1||typeof saved.publicKey!=='string'||!privateKey)throw Error('绑定密钥文件格式无效。')
+    deviceKeyCache={publicKey:saved.publicKey,privateKey}
+    if(decrypted.shouldReEncrypt){const encrypted=await safeStorage.encryptStringAsync(privateKey);saved.encryptedPrivateKey=encrypted.toString('base64');await fs.promises.writeFile(deviceKeyFile,JSON.stringify(saved),{encoding:'utf8',mode:0o600})}
+    return deviceKeyCache
+  }catch(error){if(error?.code!=='ENOENT')throw error}
+  const pair=generateKeyPairSync('ec',{namedCurve:'prime256v1',publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+  const encrypted=await safeStorage.encryptStringAsync(pair.privateKey)
+  await fs.promises.mkdir(path.dirname(deviceKeyFile),{recursive:true})
+  const temporary=deviceKeyFile+'.'+process.pid+'.tmp'
+  await fs.promises.writeFile(temporary,JSON.stringify({version:1,publicKey:pair.publicKey.toString('base64'),encryptedPrivateKey:encrypted.toString('base64')}),{encoding:'utf8',mode:0o600})
+  await fs.promises.rename(temporary,deviceKeyFile)
+  deviceKeyCache={publicKey:pair.publicKey.toString('base64'),privateKey:pair.privateKey}
+  return deviceKeyCache
+}
+async function signDeviceChallenge(challenge){
+  if(typeof challenge!=='string'||challenge.length<40||challenge.length>100)throw Error('设备认证挑战格式无效。')
+  const key=await loadDeviceKeyPair(),signer=createSign('sha256')
+  signer.update(Buffer.from(challenge,'utf8'));signer.end()
+  return signer.sign({key:key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')
+}
+function answerDeviceKeyRequest(event){
+  const request=event?.data??event
+  if(!request||request.type!=='device-key-request'||typeof request.requestId!=='string')return
+  Promise.resolve().then(async()=>{
+    const key=await loadDeviceKeyPair()
+    if(request.action==='public-key')return key.publicKey
+    if(request.action==='sign')return signDeviceChallenge(request.challenge)
+    throw Error('设备密钥操作类型无效。')
+  }).then(result=>worker?.postMessage({type:'device-key-response',requestId:request.requestId,ok:true,result}),error=>worker?.postMessage({type:'device-key-response',requestId:request.requestId,ok:false,error:error?.message||String(error)}))
+}
 async function probe() {
   try {
     const response = await fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(1600)})
@@ -50,6 +90,7 @@ async function refresh(start=false) {
         const entry=path.join(appRoot,'tools','connector.mjs')
         if(!fs.existsSync(entry)) throw Error('MISSING_ENTRY')
         worker=utilityProcess.fork(entry,[],{cwd:appRoot,env:{...process.env,NW_LOG_DIR:logDir,NW_BRIDGE_PORT:String(port)},stdio:'pipe',serviceName:'南网本机浏览器服务'})
+        worker.on('message',answerDeviceKeyRequest)
         worker.stdout.on('data',chunk=>log(String(chunk).trim()))
         worker.stderr.on('data',chunk=>log(String(chunk).trim()))
         worker.once('exit',code=>{worker=null;log('本机服务已退出，退出码 '+code);if(window&&!window.isDestroyed()) publish({kind:'offline',title:'本机服务已断开',message:'点击“重新检查连接”重试，或查看运行日志。'})})
@@ -90,18 +131,19 @@ else {
       if(!allowed(event))throw Error('页面尚未就绪')
       let reportPath=''
       try{
-        const identity=await readDeviceIdentity()
+        const key=await loadDeviceKeyPair()
+        const report=['南网业绩助手设备绑定码',`生成时间：${new Date().toLocaleString('zh-CN',{hour12:false})}`,'',`设备公钥：${key.publicKey}`,'','请将此绑定码交给平台管理员，在账号的“设备密钥绑定”中登记。',''].join('\r\n')
         const reportDir=path.join(app.getPath('documents'),'南网业绩助手设备绑定信息')
         fs.mkdirSync(reportDir,{recursive:true})
         const stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z')
-        reportPath=path.join(reportDir,`设备绑定信息-${stamp}.txt`)
+        reportPath=path.join(reportDir,`设备绑定码-${stamp}.txt`)
         let suffix=1
-        while(fs.existsSync(reportPath))reportPath=path.join(reportDir,`设备绑定信息-${stamp}-${suffix++}.txt`)
-        fs.writeFileSync(reportPath,'\ufeff'+formatDeviceIdentityReport(identity),{encoding:'utf8',flag:'wx'})
+        while(fs.existsSync(reportPath))reportPath=path.join(reportDir,`设备绑定码-${stamp}-${suffix++}.txt`)
+        fs.writeFileSync(reportPath,'\ufeff'+report,{encoding:'utf8',flag:'wx'})
         await new Promise((resolve,reject)=>{const child=spawn('notepad.exe',[reportPath],{detached:true,stdio:'ignore',windowsHide:false});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve()})})
-        log('已生成并打开设备绑定信息')
-        return {ok:true,message:'设备信息已在记事本中打开。',path:reportPath}
-      }catch(error){const saved=reportPath&&fs.existsSync(reportPath);return {ok:false,message:saved?`报告已保存到 ${reportPath}，记事本启动失败，请手动打开该文件。`:(error?.message||'设备信息导出失败，请稍后重试。'),path:saved?reportPath:undefined}}
+        log('已生成并打开电脑设备绑定码')
+        return {ok:true,message:'设备绑定码已在记事本中打开，请将公钥交给管理员登记。',path:reportPath}
+      }catch(error){const saved=reportPath&&fs.existsSync(reportPath);return {ok:false,message:saved?`绑定码已保存到 ${reportPath}，记事本启动失败，请手动打开该文件。`:(error?.message||'设备绑定码导出失败，请稍后重试。'),path:saved?reportPath:undefined}}
     })
     showWindow()
     refresh(true)

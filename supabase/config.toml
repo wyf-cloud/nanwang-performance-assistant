@@ -13,3 +13,6 @@ verify_jwt = false
 site_url = "https://wyf-cloud.github.io/nanwang-performance-assistant/"
 additional_redirect_urls = ["http://127.0.0.1:5173/**", "http://localhost:5173/**", "https://wyf-cloud.github.io/nanwang-performance-assistant/**"]
 enable_signup = false
+
+[functions.device-auth]
+verify_jwt = false

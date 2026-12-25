@@ -7,8 +7,7 @@ import {mkdir} from 'node:fs/promises'
 import {createReloadablePlatformMessenger} from './platform-messenger.mjs'
 import {chromium} from 'playwright'
 import {createBridgeAuthorizer,readLocalSupabaseConfig} from './bridge-auth.mjs'
-import deviceIdentity from './device-identity.cjs'
-const {readDeviceIdentity}=deviceIdentity
+import {requestDeviceKey} from './connector/device-key-client.mjs'
 
 const host='127.0.0.1'
 const port=Number(process.env.NW_BRIDGE_PORT||5174)
@@ -23,7 +22,7 @@ const allowedOrigins=new Set([
 ])
 const profileRoot=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local')
 const profileDir=path.join(profileRoot,'NanwangPerformanceAssistant','chrome-profile')
-const bridgeAuth=createBridgeAuthorizer(readLocalSupabaseConfig())
+const bridgeAuth=createBridgeAuthorizer({...readLocalSupabaseConfig(),readDevicePublicKeyImpl:()=>requestDeviceKey('public-key')})
 let context
 let currentPage
 let sequence=0
@@ -104,17 +103,17 @@ const server=http.createServer(async(req,res)=>{
   return
  }
  const route=url.pathname
- const isDeviceIdentity=req.method==='GET'&&route==='/api/device/identity'
+ const isDeviceSign=req.method==='POST'&&route==='/api/device/sign'
  const isStatus=req.method==='GET'&&route==='/api/browser/status'
  const isPages=req.method==='GET'&&route==='/api/browser/pages'
  const isOpen=req.method==='POST'&&route==='/api/browser/open'
  const isClose=req.method==='POST'&&route==='/api/browser/close'
  const isMessage=req.method==='POST'&&route==='/api/platform/message'
- if(!isDeviceIdentity&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
+ if(!isDeviceSign&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
  if(req.method==='POST'&&!localOrigin){sendJson(res,403,{error:'请从本机助手网页执行操作'},localOrigin);return}
  try{
   await bridgeAuth(req.headers.authorization)
-  if(isDeviceIdentity){sendJson(res,200,await readDeviceIdentity(),localOrigin);return}
+  if(isDeviceSign){const body=await readBody(req);const signature=await requestDeviceKey('sign',body.challenge);sendJson(res,200,{signature},localOrigin);return}
   if(isStatus){sendJson(res,200,await status(),localOrigin);return}
   if(isPages){sendJson(res,200,{pages:(await status()).pages},localOrigin);return}
   if(isOpen){sendJson(res,200,await openBrowser(),localOrigin);return}

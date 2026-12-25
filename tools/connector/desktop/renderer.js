@@ -18,7 +18,7 @@ byId('open-logs').addEventListener('click',()=>action(()=>window.connector.openL
 byId('export-device').addEventListener('click',async()=>{
  const button=byId('export-device');button.disabled=true;button.textContent='正在读取设备信息…'
  try{await action(()=>window.connector.exportDeviceInfo(),'设备信息已在记事本中打开，请将报告文件发送给管理员。')}
- finally{button.disabled=false;button.textContent='导出设备信息到记事本'}
+ finally{button.disabled=false;button.textContent='导出设备绑定码到记事本'}
 })
 refreshButton.addEventListener('click',()=>action(async()=>{render(await window.connector.refresh())},''))
 window.connector.onState(render)

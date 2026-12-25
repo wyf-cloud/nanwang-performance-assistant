@@ -2,15 +2,15 @@ import {requireAdmin} from '../_shared/auth.ts'
 import {corsHeaders,json} from '../_shared/http.ts'
 import {assertRequestDevice} from '../_shared/device.ts'
 
-type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'set-device-binding'|'delete'|'reset-password'
-const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password','set-validity','set-device-binding'])
+type Action='approve'|'disable'|'reject'|'restore'|'set-role'|'set-validity'|'set-device-binding'|'set-device-public-key'|'delete'|'reset-password'
+const actions=new Set<Action>(['approve','disable','reject','restore','set-role','delete','reset-password','set-validity','set-device-binding','set-device-public-key'])
 const roles=new Set(['user','reviewer','admin'])
 
 Deno.serve(async request=>{
  if(request.method==='OPTIONS')return new Response('ok',{headers:corsHeaders})
  try{
   const {client,user:operator}=await requireAdmin(request)
-  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown,accessStartsAt?:unknown,accessExpiresAt?:unknown,cpuSerial?:unknown,macAddresses?:unknown}
+  const body=await request.json() as {userId?:unknown,action?:unknown,role?:unknown,reason?:unknown,password?:unknown,accessStartsAt?:unknown,accessExpiresAt?:unknown,cpuSerial?:unknown,macAddresses?:unknown,publicKey?:unknown}
   const userId=typeof body.userId==='string'?body.userId:''
   const action=typeof body.action==='string'?body.action as Action:''
   const reason=typeof body.reason==='string'?body.reason.trim():null
@@ -23,6 +23,14 @@ Deno.serve(async request=>{
    if(accessStartsAt===undefined||accessExpiresAt===undefined)throw Error('账号使用期限格式无效')
    if(accessStartsAt&&accessExpiresAt&&Date.parse(accessStartsAt)>=Date.parse(accessExpiresAt))throw Error('到期时间必须晚于开始时间')
    const {data:user,error:updateError}=await client.rpc('admin_set_account_validity',{p_operator_id:operator.id,p_user_id:userId,p_access_starts_at:accessStartsAt,p_access_expires_at:accessExpiresAt}).single()
+   if(updateError)throw updateError
+   return json({user})
+  }
+  if(action==='set-device-public-key'){
+   if(body.publicKey!==null&&body.publicKey!==undefined&&typeof body.publicKey!=='string')throw Error('设备公钥格式无效')
+   const publicKey=typeof body.publicKey==='string'?body.publicKey.replace(/\s+/g,''):null
+   if(publicKey&&!/^[A-Za-z0-9+/]{80,512}={0,2}$/.test(publicKey))throw Error('设备公钥格式无效，请粘贴连接器导出的完整设备绑定码')
+   const {data:user,error:updateError}=await client.rpc('admin_set_device_public_key',{p_operator_id:operator.id,p_user_id:userId,p_device_public_key:publicKey}).single()
    if(updateError)throw updateError
    return json({user})
   }

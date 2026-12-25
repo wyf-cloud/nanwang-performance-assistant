@@ -57,7 +57,7 @@ GitHub Pages 托管平台网页，Supabase 保存账号、权限、使用期限�
 
 #### 当前交付状态
 
-Windows x64 安装包由 `npm run build:connector` 生成。构建成功后会输出到 `outputs/installer/NanwangConnector-1.12.0-Setup-x64.exe`。
+Windows x64 安装包由 `npm run build:connector` 生成。构建成功后会按 `package.json` 中的版本号写入独立目录，例如当前版本位于 `outputs/installer/v1.12.1/NanwangConnector-1.12.1-Setup-x64.exe`。
 
 安装后双击桌面或开始菜单中的“南网连接器”，在可见窗口中点击“打开官网”进入平台。安装器默认勾选登录 Windows 后自动打开连接器窗口，可自行取消。日常使用可以将窗口最小化，无需再运行旧版 bat。关闭窗口前请先保存正在执行的任务。
 
@@ -447,7 +447,7 @@ node tools/browser-bridge.mjs
 
 在 Windows x64 开发机上执行 `npm run build:connector`。需要已安装 Inno Setup 6，并准备包含 LICENSE 的官方 Node.js x64 运行时。先执行 `node node_modules/electron/install.js` 获取 Electron 桌面运行环境，构建会同时打包独立控制窗口。构建器优先使用本机 `node-v24.22.1` 目录，也支持设置 `CONNECTOR_NODE_EXE`。可以通过 `ISCC_PATH` 指定 Inno Setup 编译器。
 
-构建会预编译表单脚本，打包现有桥接服务、Node.js 和 Playwright，并只从本机配置中提取 Supabase 项目地址与 publishable/anon 公开密钥。安装包不包含登录密码、管理密钥、业务文件及整个开发目录。输出文件位于 `outputs/installer/`，其中包含安装程序、SHA-256 校验文件、使用说明和构建清单。
+构建会预编译表单脚本，打包现有桥接服务、Node.js 和 Playwright，并只从本机配置中提取 Supabase 项目地址与 publishable/anon 公开密钥。安装包不包含登录密码、管理密钥、业务文件及整个开发目录。输出目录按版本隔离，格式为 `outputs/installer/v<版本>/`，例如 `outputs/installer/v1.12.1/`。安装程序、SHA-256 校验文件、使用说明和构建清单都放在对应版本目录中，不能把不同版本的文件直接放在 `outputs/installer/` 根目录。
 
 安装仅作用于当前 Windows 用户，默认安装在 `%LOCALAPPDATA%\Programs\NanwangConnector`。安装向导提供登录 Windows 自动启动选项。1.11.9 起提供独立中文控制窗口。双击桌面或开始菜单中的“南网连接器”，窗口会直接显示。点击“打开官网”即可用默认浏览器进入业绩助手平台，还可以检查连接状态和查看日志。重复双击会恢复已打开的窗口。关闭窗口会结束本次启动的服务，使用期间请保留窗口或最小化到任务栏。安装向导默认创建桌面快捷方式并在登录 Windows 后显示窗口，无需运行旧版 bat。电脑需已安装 Chrome 或 Edge。
 
@@ -459,4 +459,4 @@ node tools/browser-bridge.mjs
 node tools/connector/verify-payload.mjs --payload "构建清单中的 payload 目录"
 ```
 
-安装后的目录也可以用相同命令验证。安装和卸载验收记录保存在 `outputs/installer/`。安装器源码位于 `tools/connector/`。
+安装后的目录也可以用相同命令验证。桌面验收脚本会把临时结果写入 `outputs/connector-qa/v<版本>/`，避免与安装包文件混在一起。安装器源码位于 `tools/connector/`。

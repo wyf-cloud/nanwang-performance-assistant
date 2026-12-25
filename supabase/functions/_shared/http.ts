@@ -1,6 +1,6 @@
 export const corsHeaders={
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-nw-device-cpu, x-nw-device-macs',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-nw-device-cpu, x-nw-device-macs, x-nw-device-session',
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 }
 
