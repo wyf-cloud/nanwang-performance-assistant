@@ -166,6 +166,9 @@ async function signIn(email:string,password:string){
   const intent=++intentRevision,generation=lifecycle
   signedOutLocally=false
   error.value=''
+  // A password login always performs a fresh cloud device challenge. This prevents
+  // a locally cached session from surviving an administrator rebind.
+  clearDeviceSession()
   const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
   if(signInError){recordLoginDiagnostic('密码登录','failed',loginDiagnosticError(signInError),signInStarted);throw signInError}
   recordLoginDiagnostic('密码登录','ok',{sessionReceived:!!data.session,userReceived:!!data.user},signInStarted)
