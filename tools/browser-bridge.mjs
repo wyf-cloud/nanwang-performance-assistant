@@ -8,6 +8,7 @@ import {createReloadablePlatformMessenger} from './platform-messenger.mjs'
 import {chromium} from 'playwright'
 import {createBridgeAuthorizer,readLocalSupabaseConfig} from './bridge-auth.mjs'
 import {requestDeviceKey} from './connector/device-key-client.mjs'
+import {startCloudDeviceChannel} from './connector/cloud-device-channel.mjs'
 
 const host='127.0.0.1'
 const port=Number(process.env.NW_BRIDGE_PORT||5174)
@@ -23,7 +24,9 @@ const allowedOrigins=new Set([
 const profileRoot=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local')
 const profileDir=path.join(profileRoot,'NanwangPerformanceAssistant','chrome-profile')
 const desktopDir=process.env.NW_DESKTOP_DIR||path.join(os.homedir(),'Desktop')
-const bridgeAuth=createBridgeAuthorizer({...readLocalSupabaseConfig(),readDevicePublicKeyImpl:()=>requestDeviceKey('public-key')})
+const cloudConfig=readLocalSupabaseConfig()
+const bridgeAuth=createBridgeAuthorizer({...cloudConfig,readDevicePublicKeyImpl:()=>requestDeviceKey('public-key')})
+const cloudDeviceChannel=startCloudDeviceChannel({...cloudConfig,requestDeviceKey,log:message=>console.log(message)})
 let context
 let currentPage
 let sequence=0
@@ -111,7 +114,7 @@ const server=http.createServer(async(req,res)=>{
   try{
    await platform.refresh()
    const pages=livePages()
-   sendJson(res,200,{ok:true,...connectorMetadata(),diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,pageCount:pages.length},localOrigin)
+   sendJson(res,200,{ok:true,...connectorMetadata(),diagnosticVersion:2,helperReload:true,helperVersion:platform.helperVersion,opened:!!context&&pages.length>0,pageCount:pages.length,cloudDeviceChannel:cloudDeviceChannel.getStatus()},localOrigin)
   }
   catch(error){sendJson(res,503,{ok:false,error:'本机浏览器服务尚未就绪'},localOrigin)}
   return
@@ -138,4 +141,5 @@ const server=http.createServer(async(req,res)=>{
  }catch(error){sendJson(res,Number(error?.status)||500,{error:error?.message||String(error)},localOrigin)}
 })
 server.listen(port,host,()=>console.log(`南网本机浏览器服务已启动 http://${host}:${port}`))
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await closeBrowser();server.close(()=>process.exit(0))})
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{cloudDeviceChannel.stop();await closeBrowser();server.close(()=>process.exit(0))})
+

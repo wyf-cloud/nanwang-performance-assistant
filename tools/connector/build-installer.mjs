@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {buildPageHelper} from '../platform-messenger.mjs'
 import {readLocalSupabaseConfig} from '../bridge-auth.mjs'
+import {build as esbuildBuild} from 'esbuild'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
@@ -61,6 +62,7 @@ for (const file of files) await copyFile(path.join(root, 'tools', file), path.jo
 await copyFile(path.join(root, 'tools', 'connector', 'connector.mjs'), path.join(app, 'tools', 'connector.mjs'))
 await mkdir(path.join(app,'tools','connector'),{recursive:true})
 await copyFile(path.join(root,'tools','connector','device-key-client.mjs'),path.join(app,'tools','connector','device-key-client.mjs'))
+await esbuildBuild({entryPoints:[path.join(root,'tools','connector','cloud-device-channel.mjs')],bundle:true,platform:'node',format:'esm',target:'node22',outfile:path.join(app,'tools','connector','cloud-device-channel.mjs'),logLevel:'silent'})
 await writeFile(path.join(app, 'package.json'), JSON.stringify({name: 'nanwang-connector-runtime', version: pkg.version, private: true, type: 'module'}, null, 2) + '\n')
 await writeFile(path.join(app, '.env.local'), 'VITE_SUPABASE_URL=' + c.supabaseUrl + '\nVITE_SUPABASE_PUBLISHABLE_KEY=' + c.publishableKey + '\n')
 const helper = await buildPageHelper()
@@ -78,7 +80,7 @@ const manifest = {
   launchMode: 'desktop-window', updateMode: 'manual-reinstall', electronVersion,
 }
 await writeFile(path.join(app, 'connector-manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
-const instructions = `南网业绩助手连接器 ${pkg.version}\r\n\r\n适用 Windows 10/11 64 位，电脑需已安装 Chrome 或 Edge。Node.js 运行环境已包含在安装包中。\r\n\r\n一、安装与使用\r\n双击安装程序，按提示完成安装。安装仅作用于当前 Windows 用户，无需管理员权限。默认创建桌面快捷方式并勾选“登录 Windows 后自动打开连接器窗口”，可在安装时取消。\r\n双击桌面或开始菜单中的“南网连接器”，会显示独立控制窗口。点击“打开官网”进入业绩助手平台。运行时可以最小化到任务栏，重复双击快捷方式会重新显示窗口。无需运行旧版 bat 脚本。关闭窗口会结束此连接器本次启动的服务，请先保存正在处理的任务。\r\n平台网址 https://wyf-cloud.github.io/nanwang-performance-assistant/\r\n使用管理员分配的账号登录平台，在浏览器询问访问本地网络时允许该网站连接本机服务。点击平台中的按钮后才会打开南网专用浏览器。\r\n\r\n控制窗口提供“导出设备绑定码到记事本”。连接器为本机生成 ECDSA P-256 密钥，私钥使用 Windows DPAPI 加密保存在当前 Windows 用户的本机配置中，报告只包含公钥。将绑定码交给管理员，在平台“用户与权限”中绑定该公钥。普通账号登录时由服务器发起一次性挑战，连接器用本机私钥签名，服务器验证后才开放账号数据。每个账号只有一个有效设备公钥，重新绑定后旧设备会立即失效。管理员账号免设备密钥校验。\r\n\r\n二、证书与提示\r\n本安装包未做数字签名。Windows 可能显示“未知发布者”或 SmartScreen 提示。请确认安装文件来源。组织策略可能限制未签名程序运行，此限制需要由电脑管理员处理。\r\n\r\n三、旧版服务与端口\r\n连接器默认使用本机 127.0.0.1:5174。如果出现端口占用提示，请检查是否已运行连接器或旧版启动脚本，保留一个服务窗口即可。安装程序不会终止其它 Node.js 服务。\r\n安装前如已运行旧版 bat，请保存正在处理的任务，再自行关闭旧版服务窗口，然后从开始菜单打开“南网连接器”。\r\n\r\n四、数据与卸载\r\n账号和使用期限继续由 Supabase 校验。本地服务仅监听本机地址，允许平台网页来源，业务接口仍要求有效登录。安装包只包含公开连接配置，没有管理员密码或 Supabase 管理密钥。\r\n合同、发票、资料库、浏览器配置及日志保存在原位置。卸载只移除程序和本程序创建的快捷方式，不删除这些资料。\r\n卸载前请保存任务并关闭连接器窗口，然后在 Windows“设置 — 应用”中卸载“南网业绩助手连接器”。\r\n运行日志位于 %LOCALAPPDATA%\\NanwangPerformanceAssistant\\logs。窗口启动诊断位于同目录 connector-window.log。界面会显示连接状态和中文操作提示。\r\n\r\n五、更新\r\n此版本使用手动覆盖安装更新。请先关闭连接器窗口，再安装新的安装包。不会自动下载或执行更新。\r\n\r\n第三方组件包括 Node.js、Playwright 及其随附依赖。许可证与第三方声明随安装目录内对应组件分发。\r\n`
+const instructions = `南网业绩助手连接器 ${pkg.version}\r\n\r\n适用 Windows 10/11 64 位，电脑需已安装 Chrome 或 Edge。Node.js 运行环境已包含在安装包中。\r\n\r\n一、安装与使用\r\n双击安装程序，按提示完成安装。安装仅作用于当前 Windows 用户，无需管理员权限。默认创建桌面快捷方式并勾选“登录 Windows 后自动打开连接器窗口”，可在安装时取消。\r\n双击桌面或开始菜单中的“南网连接器”，会显示独立控制窗口。点击“打开官网”进入业绩助手平台。运行时可以最小化到任务栏，重复双击快捷方式会重新显示窗口。无需运行旧版 bat 脚本。关闭窗口会结束此连接器本次启动的服务，请先保存正在处理的任务。\r\n平台网址 https://wyf-cloud.github.io/nanwang-performance-assistant/\r\n使用管理员分配的账号登录平台。普通账号的设备认证通过云端完成，不需要设置浏览器本地网络权限。点击平台中的浏览器功能按钮后，浏览器可能询问访问本机服务的权限，请按页面提示允许。\r\n\r\n控制窗口提供“导出设备绑定码到记事本”。连接器为本机生成 ECDSA P-256 密钥，私钥使用 Windows DPAPI 加密保存在当前 Windows 用户的本机配置中，报告只包含公钥。将绑定码交给管理员，在平台“用户与权限”中绑定该公钥。普通账号登录时由服务器发起一次性挑战，连接器用本机私钥签名，服务器验证后才开放账号数据。每个账号只有一个有效设备公钥，重新绑定后旧设备会立即失效。管理员账号免设备密钥校验。\r\n\r\n二、证书与提示\r\n本安装包未做数字签名。Windows 可能显示“未知发布者”或 SmartScreen 提示。请确认安装文件来源。组织策略可能限制未签名程序运行，此限制需要由电脑管理员处理。\r\n\r\n三、旧版服务与端口\r\n连接器默认使用本机 127.0.0.1:5174。如果出现端口占用提示，请检查是否已运行连接器或旧版启动脚本，保留一个服务窗口即可。安装程序不会终止其它 Node.js 服务。\r\n安装前如已运行旧版 bat，请保存正在处理的任务，再自行关闭旧版服务窗口，然后从开始菜单打开“南网连接器”。\r\n\r\n四、数据与卸载\r\n账号和使用期限继续由 Supabase 校验。本地服务仅监听本机地址，允许平台网页来源，业务接口仍要求有效登录。安装包只包含公开连接配置，没有管理员密码或 Supabase 管理密钥。\r\n合同、发票、资料库、浏览器配置及日志保存在原位置。卸载只移除程序和本程序创建的快捷方式，不删除这些资料。\r\n卸载前请保存任务并关闭连接器窗口，然后在 Windows“设置 — 应用”中卸载“南网业绩助手连接器”。\r\n运行日志位于 %LOCALAPPDATA%\\NanwangPerformanceAssistant\\logs。窗口启动诊断位于同目录 connector-window.log。界面会显示连接状态和中文操作提示。\r\n\r\n五、更新\r\n此版本使用手动覆盖安装更新。请先关闭连接器窗口，再安装新的安装包。不会自动下载或执行更新。\r\n\r\n第三方组件包括 Node.js、Playwright 及其随附依赖。许可证与第三方声明随安装目录内对应组件分发。\r\n`
 await writeFile(path.join(stage, '安装说明.txt'), '\ufeff' + instructions)
 run(iscc, ['/Qp', '/DPayloadDir=' + stage, '/DOutputDir=' + output, '/DAppVersion=' + pkg.version, path.join(root, 'tools', 'connector', 'installer.iss')])
 const installer = path.join(output, `NanwangConnector-${pkg.version}-Setup-x64.exe`)
@@ -89,3 +91,4 @@ await writeFile(path.join(output, 'build-result.json'), JSON.stringify(report, n
 await writeFile(installer + '.sha256', report.sha256 + '  ' + path.basename(installer) + '\n')
 await copyFile(path.join(stage, '安装说明.txt'), path.join(output, '安装说明.txt'))
 console.log(JSON.stringify(report, null, 2))
+
