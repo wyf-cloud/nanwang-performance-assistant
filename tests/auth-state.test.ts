@@ -160,7 +160,7 @@ describe('电脑密钥绑定登录入口',()=>{
   client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a'),user:session('account-a').user},error:null})
   const pending=auth.signIn('account-a@example.test','password123');await flush()
   expect(auth.isActive.value).toBe(false)
-  expect(authenticateDevice).toHaveBeenCalledWith('fixture-token')
+  expect(authenticateDevice).toHaveBeenCalledWith('fixture-token',expect.any(Function))
   check.resolve({sessionToken:'fixture-device-session',expiresAt:new Date(Date.now()+12*60*60*1000).toISOString()});await pending
   expect(auth.isActive.value).toBe(true)
  })
@@ -171,6 +171,23 @@ describe('电脑密钥绑定登录入口',()=>{
   await expect(auth.signIn('account-a@example.test','password123')).rejects.toThrow('本机设备密钥与账号绑定不一致')
   expect(auth.user.value).toBeNull();expect(auth.isActive.value).toBe(false)
   expect(client.auth.signOut).toHaveBeenCalledWith({scope:'local'})
+ })
+ it('登录失败时保留完整阶段日志并过滤账号凭证和设备标识',async()=>{
+  const {auth,client,authenticateDevice}=await setup()
+  const secretEmail='fixture-person@example.test',secretPassword='fixture-password-123',secretToken='fixture-secret-token'
+  authenticateDevice.mockImplementationOnce(async(_token:string,diagnostic:(phase:string,result:'started'|'failed',details?:Record<string,unknown>)=>void)=>{const failure=Object.assign(new Error(`认证失败 ${secretEmail} ${secretToken} AA:BB:CC:DD:EE:FF 123456789`),{status:403,code:'device_denied'});diagnostic('连接器签名请求','started');diagnostic('连接器签名请求','failed',(await import('../src/login-diagnostics')).loginDiagnosticError(failure));throw failure})
+  client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a',secretToken),user:session('account-a').user},error:null})
+  await expect(auth.signIn(secretEmail,secretPassword)).rejects.toThrow('认证失败')
+  const {getLoginDiagnostic}=await import('../src/login-diagnostics')
+  const diagnostic=getLoginDiagnostic()!
+  const serialized=JSON.stringify(diagnostic)
+  expect(diagnostic.events.map(event=>event.phase)).toEqual(expect.arrayContaining(['密码登录','账号资料查询','账号状态检查','连接器签名请求','设备密钥认证']))
+  expect(serialized).toContain('403')
+  expect(serialized).not.toContain(secretEmail)
+  expect(serialized).not.toContain(secretPassword)
+  expect(serialized).not.toContain(secretToken)
+  expect(serialized).not.toContain('AA:BB:CC:DD:EE:FF')
+  expect(serialized).not.toContain('123456789')
  })
  it('连接器不可用时拒绝普通用户并保留清晰错误',async()=>{
   const {auth,client,authenticateDevice}=await setup()

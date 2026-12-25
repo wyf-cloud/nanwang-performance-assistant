@@ -3,6 +3,7 @@ import type {Session,User} from '@supabase/supabase-js'
 import {requireSupabase,supabaseConfigured} from '../supabase'
 import {authenticateBoundDevice} from '../device-auth'
 import {clearDeviceSession,getDeviceSessionExpiresAt} from '../device-binding'
+import {beginLoginDiagnostic,finishLoginDiagnostic,isLoginDiagnosticActive,loginDiagnosticError,recordLoginDiagnostic} from '../login-diagnostics'
 
 export type ProfileStatus='pending'|'active'|'disabled'|'rejected'|'deleted'
 export type ProfileRole='user'|'reviewer'|'admin'
@@ -48,26 +49,35 @@ const accessClock=ref(Date.now())
 const isActive=computed(()=>profileAccessAllowed(profile.value,accessClock.value))
 const isAdmin=computed(()=>isActive.value&&profile.value?.role==='admin')
 
-async function loadProfile(nextUser=user.value,preserveOnError=false){
+async function loadProfile(nextUser=user.value,preserveOnError=false,diagnostic=false){
+ diagnostic=diagnostic||isLoginDiagnosticActive()
  if(!nextUser){profile.value=null;return null}
  const generation=profileGeneration
  if(profileRequest?.userId===nextUser.id&&profileRequest.generation===generation)return profileRequest.promise
  const client=requireSupabase()
  const promise=(async()=>{
+  const profileStarted=Date.now()
+  if(diagnostic)recordLoginDiagnostic('账号资料查询','started')
   const {data,error:profileError}=await client.from('profiles').select('*').eq('id',nextUser.id).single()
+  if(diagnostic)recordLoginDiagnostic('账号资料查询',profileError?'failed':'ok',profileError?loginDiagnosticError(profileError):{},profileStarted)
   if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
   if(profileError){
    if(!preserveOnError)profile.value=null
    throw profileError
   }
   const candidate=data as Profile
+  if(diagnostic)recordLoginDiagnostic('账号状态检查','ok',{role:candidate.role,status:candidate.status,hasDevicePublicKey:!!candidate.device_public_key,hasStartLimit:!!candidate.access_starts_at,hasExpiryLimit:!!candidate.access_expires_at})
   if(candidate.role!=='admin'){
    try{
     if(!candidate.device_public_key)throw Error('该账号尚未绑定电脑密钥，请联系管理员完成设备绑定。')
     if(getDeviceSessionExpiresAt()<=Date.now()+30*60*1000){
      const accessToken=session.value?.access_token
      if(!accessToken)throw Error('登录状态已失效，请重新登录。')
-     await authenticateBoundDevice(accessToken)
+     const deviceStarted=Date.now()
+     if(diagnostic)recordLoginDiagnostic('设备密钥认证','started')
+     try{await authenticateBoundDevice(accessToken,(phase,result,details)=>{if(diagnostic)recordLoginDiagnostic(phase,result,details)})
+      if(diagnostic)recordLoginDiagnostic('设备密钥认证','ok',{},deviceStarted)
+     }catch(deviceError){if(diagnostic)recordLoginDiagnostic('设备密钥认证','failed',loginDiagnosticError(deviceError),deviceStarted);throw deviceError}
     }
     if(generation!==profileGeneration||user.value?.id!==nextUser.id)return null
    }catch(deviceError){
@@ -87,7 +97,7 @@ async function loadProfile(nextUser=user.value,preserveOnError=false){
  try{return await promise}finally{if(profileRequest?.promise===promise)profileRequest=undefined}
 }
 
-async function applySession(nextSession:Session|null){
+async function applySession(nextSession:Session|null,diagnostic=false){
  const nextUser=nextSession?.user||null
  const sameUser=user.value?.id===nextUser?.id
  session.value=nextSession
@@ -95,7 +105,7 @@ async function applySession(nextSession:Session|null){
  if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession();return null}
  if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession()}
  if(sameUser&&profile.value)return profile.value
- return loadProfile(nextUser)
+ return loadProfile(nextUser,false,diagnostic)
 }
 
 function initialize():Promise<void>{
@@ -147,20 +157,35 @@ function initialize():Promise<void>{
 }
 
 async function signIn(email:string,password:string){
- const client=requireSupabase()
- const intent=++intentRevision,generation=lifecycle
- signedOutLocally=false
- error.value=''
- const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
- if(signInError)throw signInError
- if(intent!==intentRevision||generation!==lifecycle)throw Error('登录状态已变化，请重新登录。')
- const nextProfile=await applySession(data.session)
- if(user.value?.id!==data.user.id)throw Error('登录状态已变化，请重新登录。')
- if(nextProfile?.status==='active'){
-  void client.rpc('touch_last_login').then(({error:touchError})=>{if(touchError)console.warn('touch_last_login failed',touchError)})
-  void writeOperationLog('login',{method:'password'})
+ const diagnostic=beginLoginDiagnostic()
+ const signInStarted=Date.now()
+ recordLoginDiagnostic('密码登录','started')
+ try{
+  const client=requireSupabase()
+  const intent=++intentRevision,generation=lifecycle
+  signedOutLocally=false
+  error.value=''
+  const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
+  if(signInError){recordLoginDiagnostic('密码登录','failed',loginDiagnosticError(signInError),signInStarted);throw signInError}
+  recordLoginDiagnostic('密码登录','ok',{sessionReceived:!!data.session,userReceived:!!data.user},signInStarted)
+  if(intent!==intentRevision||generation!==lifecycle)throw Error('登录状态已变化，请重新登录。')
+  const applyStarted=Date.now()
+  recordLoginDiagnostic('账号资料与设备检查','started')
+  const nextProfile=await applySession(data.session,true)
+  recordLoginDiagnostic('账号资料与设备检查','ok',{profileReceived:!!nextProfile,active:nextProfile?.status==='active',role:nextProfile?.role??null},applyStarted)
+  if(user.value?.id!==data.user.id)throw Error('登录状态已变化，请重新登录。')
+  if(nextProfile?.status==='active'){
+   void client.rpc('touch_last_login').then(({error:touchError})=>{if(touchError)console.warn('touch_last_login failed',touchError)})
+   void writeOperationLog('login',{method:'password'})
+  }
+  recordLoginDiagnostic('登录流程','ok',{active:nextProfile?.status==='active',role:nextProfile?.role??null})
+  finishLoginDiagnostic()
+  return nextProfile
+ }catch(loginError){
+  if(diagnostic.events.at(-1)?.result!=='failed')recordLoginDiagnostic('登录流程','failed',loginDiagnosticError(loginError))
+  finishLoginDiagnostic()
+  throw loginError
  }
- return nextProfile
 }
 
 async function resetPassword(email:string){
