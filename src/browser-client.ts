@@ -114,6 +114,39 @@ function validateBrowserStatus(status:BrowserStatus){
  if(status.product!==undefined&&status.product!=='nanwang-connector')throw parseBrowserError({code:'upgrade_required'})
  return status
 }
+
+
+export async function probeConnectorHealth(){
+ const controller=new AbortController()
+ const timer=setTimeout(()=>controller.abort(),3000)
+ try{
+  const response=await fetch(bridgeUrl+'/health',{cache:'no-store',signal:controller.signal,targetAddressSpace:'loopback'} as LoopbackRequestInit)
+  let result:unknown={}
+  try{result=await response.json()}catch{if(!response.ok)throw parseBrowserError({code:'invalid_response'},response.status)}
+  if(!response.ok)throw parseBrowserError(result,response.status)
+  return result as Record<string,unknown>
+ }catch(error){
+  if(controller.signal.aborted)throw parseBrowserError({name:'TimeoutError'})
+  throw parseBrowserError(error)
+ }finally{clearTimeout(timer)}
+}
+
+export async function saveLoginDiagnosticToConnector(diagnostic:unknown){
+ const controller=new AbortController()
+ const timer=setTimeout(()=>controller.abort(),8000)
+ try{
+  const response=await fetch(bridgeUrl+'/api/login-diagnostic',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(diagnostic),cache:'no-store',signal:controller.signal,targetAddressSpace:'loopback'} as LoopbackRequestInit)
+  let result:unknown={}
+  try{result=await response.json()}catch{if(!response.ok)throw parseBrowserError({code:'invalid_response'},response.status)}
+  const body=result&&typeof result==='object'?result as Record<string,unknown>:{}
+  if(!response.ok||body.error)throw parseBrowserError(result,response.status)
+  return result as {ok:true,filename:string}
+ }catch(error){
+  if(controller.signal.aborted)throw parseBrowserError({name:'TimeoutError'})
+  throw parseBrowserError(error)
+ }finally{clearTimeout(timer)}
+}
+
 export async function signDeviceChallenge(challenge:string,accessToken?:string){
  if(typeof challenge!=='string'||challenge.length<40||challenge.length>100)throw parseBrowserError({code:'invalid_response'})
  const result=await request<{signature:string}>('/api/device/sign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({challenge})},accessToken)

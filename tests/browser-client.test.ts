@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest'
-import {legacyHelper,hasCurrentBridgeCapabilities,needsBridgeUpgrade,updateBridge,getBrowserStatus,signDeviceChallenge,openDedicatedBrowser,sendPlatformMessage,parseBrowserError,browserConnectionInfo,BrowserRequestError} from '../src/browser-client'
+import {legacyHelper,hasCurrentBridgeCapabilities,needsBridgeUpgrade,updateBridge,getBrowserStatus,signDeviceChallenge,saveLoginDiagnosticToConnector,openDedicatedBrowser,sendPlatformMessage,parseBrowserError,browserConnectionInfo,BrowserRequestError} from '../src/browser-client'
 
 const {getSession}=vi.hoisted(()=>({getSession:vi.fn()}))
 getSession.mockResolvedValue({data:{session:{access_token:'fixture-access-token'}},error:null})
@@ -214,6 +214,18 @@ describe('连接器请求异常与中止',()=>{
  })
 })
 
+
+describe('登录诊断日志接口',()=>{
+ it('把每次登录诊断交给本机连接器写入桌面',async()=>{
+  const transport=vi.fn().mockResolvedValue(Response.json({ok:true,filename:'南网业绩助手登录诊断-test.json'}))
+  vi.stubGlobal('fetch',transport)
+  const diagnostic={format:'nanwang-login-diagnostic-v1',startedAt:'2026-12-25T00:00:00.000Z',events:[],finishedAt:'2026-12-25T00:00:01.000Z'}
+  await expect(saveLoginDiagnosticToConnector(diagnostic)).resolves.toMatchObject({ok:true})
+  expect(transport.mock.calls[0][0]).toBe('http://127.0.0.1:5174/api/login-diagnostic')
+  expect(transport.mock.calls[0][1]).toMatchObject({method:'POST',targetAddressSpace:'loopback'})
+  expect(JSON.parse(transport.mock.calls[0][1].body)).toEqual(diagnostic)
+ })
+})
 
 describe('设备密钥签名接口',()=>{
  it('向本机连接器提交一次性挑战并带上指定平台会话',async()=>{

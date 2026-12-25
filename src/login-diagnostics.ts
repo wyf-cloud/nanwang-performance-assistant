@@ -23,7 +23,8 @@ export function loginDiagnosticError(error:unknown){
  const context=e.context&&typeof e.context==='object'?e.context as Record<string,unknown>:{}
  const code=typeof e.code==='string'&&/^[a-z0-9_-]{1,64}$/i.test(e.code)?e.code:undefined
  const status=typeof e.status==='number'?e.status:typeof context.status==='number'?context.status:undefined
- return {errorName:typeof e.name==='string'?e.name.slice(0,80):'Error',...(code?{errorCode:code}:{}),...(status?{httpStatus:status}:{}),}
+ const kind=typeof e.kind==='string'&&/^[a-z-]{1,40}$/.test(e.kind)?e.kind:undefined
+ return {errorName:typeof e.name==='string'?e.name.slice(0,80):'Error',...(kind?{errorKind:kind}:{}),...(code?{errorCode:code}:{}),...(status?{httpStatus:status}:{})}
 }
 export function beginLoginDiagnostic(){current={format:'nanwang-login-diagnostic-v1',startedAt:new Date().toISOString(),events:[]};return current}
 export function recordLoginDiagnostic(phase:string,result:LoginDiagnosticEvent['result'],details:Record<string,unknown>={},started?:number){

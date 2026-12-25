@@ -159,6 +159,7 @@ function initialize():Promise<void>{
 async function signIn(email:string,password:string){
  const diagnostic=beginLoginDiagnostic()
  const signInStarted=Date.now()
+ recordLoginDiagnostic('登录环境检查','ok',{online:typeof navigator==='undefined'?null:navigator.onLine,browser:typeof navigator==='undefined'?'unknown':navigator.userAgent.slice(0,180)})
  recordLoginDiagnostic('密码登录','started')
  try{
   const client=requireSupabase()

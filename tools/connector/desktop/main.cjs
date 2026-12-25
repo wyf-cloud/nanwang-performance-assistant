@@ -89,7 +89,7 @@ async function refresh(start=false) {
       else if(!worker) {
         const entry=path.join(appRoot,'tools','connector.mjs')
         if(!fs.existsSync(entry)) throw Error('MISSING_ENTRY')
-        worker=utilityProcess.fork(entry,[],{cwd:appRoot,env:{...process.env,NW_LOG_DIR:logDir,NW_BRIDGE_PORT:String(port)},stdio:'pipe',serviceName:'南网本机浏览器服务'})
+        worker=utilityProcess.fork(entry,[],{cwd:appRoot,env:{...process.env,NW_LOG_DIR:logDir,NW_DESKTOP_DIR:app.getPath('desktop'),NW_BRIDGE_PORT:String(port)},stdio:'pipe',serviceName:'南网本机浏览器服务'})
         worker.on('message',answerDeviceKeyRequest)
         worker.stdout.on('data',chunk=>log(String(chunk).trim()))
         worker.stderr.on('data',chunk=>log(String(chunk).trim()))

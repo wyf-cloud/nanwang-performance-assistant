@@ -3,7 +3,7 @@ import {connectorMetadata} from './connector-metadata.mjs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import {mkdir} from 'node:fs/promises'
+import {mkdir,writeFile} from 'node:fs/promises'
 import {createReloadablePlatformMessenger} from './platform-messenger.mjs'
 import {chromium} from 'playwright'
 import {createBridgeAuthorizer,readLocalSupabaseConfig} from './bridge-auth.mjs'
@@ -22,6 +22,7 @@ const allowedOrigins=new Set([
 ])
 const profileRoot=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local')
 const profileDir=path.join(profileRoot,'NanwangPerformanceAssistant','chrome-profile')
+const desktopDir=process.env.NW_DESKTOP_DIR||path.join(os.homedir(),'Desktop')
 const bridgeAuth=createBridgeAuthorizer({...readLocalSupabaseConfig(),readDevicePublicKeyImpl:()=>requestDeviceKey('public-key')})
 let context
 let currentPage
@@ -82,6 +83,19 @@ async function readBody(req){
  for await(const chunk of req){size+=chunk.length;if(size>96*1024*1024)throw Error('请求附件总量超过 96 MB，请分批处理');chunks.push(chunk)}
  return chunks.length?JSON.parse(Buffer.concat(chunks).toString('utf8')):{}
 }
+async function saveLoginDiagnostic(body){
+ if(!body||body.format!=='nanwang-login-diagnostic-v1'||!Array.isArray(body.events))throw Error('登录诊断日志格式无效')
+ const data=JSON.stringify(body,null,2)+'\n'
+ if(Buffer.byteLength(data,'utf8')>256*1024)throw Error('登录诊断日志超过 256 KB')
+ await mkdir(desktopDir,{recursive:true})
+ const stamp=new Date().toISOString().replace(/[.:]/g,'-')
+ const base=`南网业绩助手登录诊断-${stamp}`
+ for(let suffix=0;suffix<100;suffix++){
+  const filename=`${base}${suffix?'_'+suffix:''}.json`
+  try{await writeFile(path.join(desktopDir,filename),data,{encoding:'utf8',flag:'wx'});return filename}catch(error){if(error?.code!=='EEXIST')throw error}
+ }
+ throw Error('登录诊断日志文件名冲突')
+}
 const server=http.createServer(async(req,res)=>{
  const origin=req.headers.origin
  const localOrigin=origin&&allowedOrigins.has(origin)?origin:''
@@ -109,9 +123,11 @@ const server=http.createServer(async(req,res)=>{
  const isOpen=req.method==='POST'&&route==='/api/browser/open'
  const isClose=req.method==='POST'&&route==='/api/browser/close'
  const isMessage=req.method==='POST'&&route==='/api/platform/message'
- if(!isDeviceSign&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
+ const isLoginDiagnostic=req.method==='POST'&&route==='/api/login-diagnostic'
+ if(!isDeviceSign&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage&&!isLoginDiagnostic){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
  if(req.method==='POST'&&!localOrigin){sendJson(res,403,{error:'请从本机助手网页执行操作'},localOrigin);return}
  try{
+  if(isLoginDiagnostic){const filename=await saveLoginDiagnostic(await readBody(req));sendJson(res,200,{ok:true,filename},localOrigin);return}
   await bridgeAuth(req.headers.authorization)
   if(isDeviceSign){const body=await readBody(req);const signature=await requestDeviceKey('sign',body.challenge);sendJson(res,200,{signature},localOrigin);return}
   if(isStatus){sendJson(res,200,await status(),localOrigin);return}

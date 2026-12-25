@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'node:url'
 import path from 'node:path'
+import os from 'node:os'
 import {readFileSync, mkdirSync, appendFileSync} from 'node:fs'
 
 const appRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -9,6 +10,7 @@ process.env.NW_CONNECTOR_VERSION = manifest.version
 process.env.NW_CONNECTOR_MANAGED = '1'
 process.env.NW_HELPER_FILE = fileURLToPath(new URL('../page-helper.js', import.meta.url))
 process.env.NW_LOG_DIR ||= path.join(process.env.LOCALAPPDATA || appRoot, 'NanwangPerformanceAssistant', 'logs')
+process.env.NW_DESKTOP_DIR ||= path.join(os.homedir(), 'Desktop')
 process.env.NW_BRIDGE_PORT ||= '5174'
 process.env.NW_ALLOWED_ORIGINS = 'https://wyf-cloud.github.io'
 process.title = '南网业绩助手连接器'
