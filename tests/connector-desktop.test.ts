@@ -12,7 +12,7 @@ describe('连接器独立控制窗口',()=>{
   const main=read('desktop/main.cjs')
   expect(main).toContain("const WEBSITE = 'https://wyf-cloud.github.io/nanwang-performance-assistant/'")
   expect(main).toContain('shell.openExternal(WEBSITE)')
-  expect(main).toContain("app.on('second-instance',()=>showWindow())")
+  expect(main).toContain("app.on('second-instance',(_event,argv)=>{showWindow();dispatchDeviceLogin(argv)})")
   expect(main).toContain('window.restore()')
  })
  it('页面隔离 Node 并限制导航',()=>{

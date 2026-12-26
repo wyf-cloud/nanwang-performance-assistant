@@ -160,7 +160,7 @@ describe('电脑密钥绑定登录入口',()=>{
   client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a'),user:session('account-a').user},error:null})
   const pending=auth.signIn('account-a@example.test','password123');await flush()
   expect(auth.isActive.value).toBe(false)
-  expect(authenticateDevice).toHaveBeenCalledWith('fixture-token',expect.any(Function))
+  expect(authenticateDevice).toHaveBeenCalledWith('fixture-token',expect.any(Function),expect.any(AbortSignal))
   check.resolve({sessionToken:'fixture-device-session',expiresAt:new Date(Date.now()+12*60*60*1000).toISOString()});await pending
   expect(auth.isActive.value).toBe(true)
  })
@@ -204,6 +204,14 @@ describe('电脑密钥绑定登录入口',()=>{
   await expect(auth.signIn('account-a@example.test','password123')).rejects.toThrow('尚未绑定电脑密钥')
   expect(auth.user.value).toBeNull();expect(auth.isActive.value).toBe(false)
   expect(authenticateDevice).not.toHaveBeenCalled()
+ })
+ it('同一账号已打开工作台后再次密码登录仍需重新验证设备',async()=>{
+  const {auth,client,authenticateDevice,emit}=await setup();await auth.initialize()
+  emit(session('account-a'));await flush();expect(auth.isActive.value).toBe(true)
+  const before=authenticateDevice.mock.calls.length
+  client.auth.signInWithPassword.mockResolvedValue({data:{session:session('account-a'),user:session('account-a').user},error:null})
+  await auth.signIn('account-a@example.test','password123')
+  expect(authenticateDevice).toHaveBeenCalledTimes(before+1)
  })
  it('管理员不需要电脑设备密钥',async()=>{
   const {auth,client,result,authenticateDevice}=await setup()

@@ -49,6 +49,7 @@ const accessClock=ref(Date.now())
 const isActive=computed(()=>profileAccessAllowed(profile.value,accessClock.value))
 const isAdmin=computed(()=>isActive.value&&profile.value?.role==='admin')
 
+let deviceAuthController:AbortController|undefined
 async function loadProfile(nextUser=user.value,preserveOnError=false,diagnostic=false){
  diagnostic=diagnostic||isLoginDiagnosticActive()
  if(!nextUser){profile.value=null;return null}
@@ -75,7 +76,9 @@ async function loadProfile(nextUser=user.value,preserveOnError=false,diagnostic=
      if(!accessToken)throw Error('登录状态已失效，请重新登录。')
      const deviceStarted=Date.now()
      if(diagnostic)recordLoginDiagnostic('设备密钥认证','started')
-     try{await authenticateBoundDevice(accessToken,(phase,result,details)=>{if(diagnostic)recordLoginDiagnostic(phase,result,details)})
+     deviceAuthController?.abort()
+     const controller=new AbortController();deviceAuthController=controller
+     try{await authenticateBoundDevice(accessToken,(phase,result,details)=>{if(diagnostic)recordLoginDiagnostic(phase,result,details)},controller.signal)
       if(diagnostic)recordLoginDiagnostic('设备密钥认证','ok',{},deviceStarted)
      }catch(deviceError){if(diagnostic)recordLoginDiagnostic('设备密钥认证','failed',loginDiagnosticError(deviceError),deviceStarted);throw deviceError}
     }
@@ -103,7 +106,7 @@ async function applySession(nextSession:Session|null,diagnostic=false){
  session.value=nextSession
  user.value=nextUser
  if(!nextUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession();return null}
- if(!sameUser){profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession()}
+ if(!sameUser){deviceAuthController?.abort();profileGeneration++;profileRequest=undefined;profile.value=null;clearDeviceSession()}
  if(sameUser&&profile.value)return profile.value
  return loadProfile(nextUser,false,diagnostic)
 }
@@ -168,7 +171,9 @@ async function signIn(email:string,password:string){
   error.value=''
   // A password login always performs a fresh cloud device challenge. This prevents
   // a locally cached session from surviving an administrator rebind.
+  deviceAuthController?.abort()
   clearDeviceSession()
+  profileGeneration++;profileRequest=undefined;profile.value=null
   const {data,error:signInError}=await client.auth.signInWithPassword({email:email.trim(),password})
   if(signInError){recordLoginDiagnostic('密码登录','failed',loginDiagnosticError(signInError),signInStarted);throw signInError}
   recordLoginDiagnostic('密码登录','ok',{sessionReceived:!!data.session,userReceived:!!data.user},signInStarted)
@@ -208,6 +213,7 @@ async function updatePassword(password:string){
 }
 
 async function signOut(){
+ deviceAuthController?.abort();deviceAuthController=undefined
  signedOutLocally=true
  intentRevision++
  sessionRevision++

@@ -2,6 +2,8 @@ const {app, BrowserWindow, ipcMain, shell, utilityProcess, dialog, safeStorage} 
 const {generateKeyPairSync,createSign} = require('node:crypto')
 const {spawn} = require('node:child_process')
 const path = require('node:path')
+const {pathToFileURL}=require('node:url')
+const {createLocalDeviceLoginHandler}=require('./device-login.cjs')
 const fs = require('node:fs')
 const net = require('node:net')
 const WEBSITE = 'https://wyf-cloud.github.io/nanwang-performance-assistant/'
@@ -11,7 +13,7 @@ const {readDeviceIdentity,formatDeviceIdentityReport} = require(identityModule)
 const appRoot = path.join(root, 'app')
 const port = Number(process.env.NW_BRIDGE_PORT || 5174)
 const logDir = process.env.NW_LOG_DIR || path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'NanwangPerformanceAssistant', 'logs')
-let window, worker, pending
+let window, worker, pending, localDeviceLogin
 const deviceKeyFile=path.join(process.env.LOCALAPPDATA||app.getPath('userData'),'NanwangPerformanceAssistant','device-key.json')
 let deviceKeyCache
 let state = {kind:'checking', title:'正在检查本机连接', message:'检查完成后，您可以直接打开官网登录。', version:'', port, opened:false}
@@ -115,13 +117,41 @@ function showWindow() {
   window.on('closed',()=>{window=null})
   window.loadFile(path.join(__dirname,'index.html'))
 }
+const pendingDeviceLinks=[]
+function dispatchDeviceLogin(argv){
+ const links=argv.filter(value=>typeof value==='string'&&value.startsWith('nanwang-connector:'))
+ if(!localDeviceLogin){pendingDeviceLinks.push(...links.slice(0,1));return}
+ const next=[...pendingDeviceLinks.splice(0,1),...links].slice(0,1)
+ if(next[0])void localDeviceLogin(next[0]).catch(()=>log('本机登录处理失败，请重新安装连接器或检查网络。'))
+}
 const ownsLock=app.requestSingleInstanceLock()
 if(!ownsLock) app.quit()
 else {
-  app.on('second-instance',()=>showWindow())
+  app.on('second-instance',(_event,argv)=>{showWindow();dispatchDeviceLogin(argv)})
   app.on('window-all-closed',()=>app.quit())
-  app.whenReady().then(()=>{
+  app.whenReady().then(async()=>{
     try {state.version=JSON.parse(fs.readFileSync(path.join(appRoot,'connector-manifest.json'),'utf8')).version}catch{state.version=app.getVersion()}
+    if(!app.setAsDefaultProtocolClient('nanwang-connector',process.execPath,[]))log('设备验证协议注册未完成，请重新安装连接器。')
+    {
+      const {readLocalSupabaseConfig}=await import(pathToFileURL(path.join(appRoot,'tools','bridge-auth.mjs')).href)
+      const config=readLocalSupabaseConfig(appRoot)
+      const handle=createLocalDeviceLoginHandler({...config,
+        loadPublicKey:async()=>(await loadDeviceKeyPair()).publicKey,
+        sign:signDeviceChallenge,
+        confirm:async code=>{
+          showWindow()
+          const result=await dialog.showMessageBox(window,{type:'question',title:'确认当前电脑登录',
+            message:'是否确认您刚刚在本机官网发起的登录？',
+            detail:`官网确认码应为 ${code}。\n仅在您当前发起登录且两个确认码一致时点击确认。请勿代他人确认或转发验证链接。`,
+            buttons:['取消登录','确认本机登录'],defaultId:0,cancelId:0,noLink:true})
+          return result.response===1
+        },
+        notify:async(ok,message)=>{publish({title:ok?'本机验证通过':'本机验证失败',message});if(!ok)await dialog.showMessageBox(window,{type:'warning',title:'电脑绑定验证',message,buttons:['确定']})},
+        log
+      })
+      localDeviceLogin=handle
+    }
+    dispatchDeviceLogin(process.argv)
     const allowed=event=>window&&!window.isDestroyed()&&event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame
     ipcMain.handle('connector:get-state',event=>{if(!allowed(event))throw Error('页面尚未就绪');return state})
     ipcMain.handle('connector:refresh',event=>{if(!allowed(event))throw Error('页面尚未就绪');return refresh(true)})

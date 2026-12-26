@@ -101,6 +101,12 @@ Name: "{group}\卸载连接器"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\南网连接器"; Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{userstartup}\南网业绩助手连接器"; Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Tasks: autostart
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\nanwang-connector"; ValueType: string; ValueName: ""; ValueData: "URL:南网连接器登录验证"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\nanwang-connector"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\nanwang-connector\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\desktop\NanwangConnector.exe,0"
+Root: HKCU; Subkey: "Software\Classes\nanwang-connector\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\desktop\NanwangConnector.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\desktop\NanwangConnector.exe"; WorkingDir: "{app}"; Description: "打开南网连接器窗口"; Flags: nowait postinstall skipifsilent
 Filename: "https://wyf-cloud.github.io/nanwang-performance-assistant/"; Description: "打开南网业绩助手网页"; Flags: shellexec nowait postinstall skipifsilent unchecked

@@ -4,6 +4,7 @@ import {ShieldCheck} from 'lucide-vue-next'
 import {disposeAuth,useAuth,userErrorMessage} from './auth/auth'
 import App from './App.vue'
 import AuthPage from './AuthPage.vue'
+import DeviceLoginPrompt from './DeviceLoginPrompt.vue'
 const auth=useAuth()
 const {user,profile,loading,isActive,error,accessClock}=auth
 const recovery=ref(window.location.hash.includes('type=recovery')||new URLSearchParams(window.location.search).get('reset')==='1')
@@ -20,6 +21,7 @@ onMounted(()=>{window.addEventListener('hashchange',checkRecovery);void auth.ini
 onBeforeUnmount(()=>{window.removeEventListener('hashchange',checkRecovery);disposeAuth()})
 </script>
 <template>
+ <DeviceLoginPrompt/>
  <div v-if="loading" class="auth-loading">正在检查登录状态…</div>
  <AuthPage v-else-if="!user||recovery" :recovery="recovery"/>
  <section v-else-if="!isActive" class="account-state">
