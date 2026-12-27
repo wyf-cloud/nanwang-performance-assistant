@@ -130,10 +130,31 @@ async function importResults(){
  const pending=chosenRecognitions.value.filter(record=>record.status!=='ready')
  if(pending.length){
   const names=pending.map(record=>record.document.name).join('、')
-  try{await ElMessageBox.confirm(`当前选择中还有 ${pending.length} 份待复核数据。继续导入时，未补全的字段会在总表中留空。\n\n${names}`,'仍有待复核数据',{confirmButtonText:'继续导入',cancelButtonText:'返回补全',closeOnClickModal:false})}catch{return}
+  try{await ElMessageBox.confirm(`当前选择中还有 ${pending.length} 份待复核数据。继续导入时，未补全的字段会在总表中留空。\n\n${names}`,'仍有待复核数据',{confirmButtonText:'继续导入',cancelButtonText:'返回补全',closeOnClickModal:false})}catch{status.value='已取消导入，未写入总表';ElMessage.info('已返回复核，当前没有写入总表');return}
  }
  loading.value=true;localError.value=''
- try{const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}}),options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value};const preview=await props.runWorker('ai-name-preview',{records,targetFilters:activeFilters.value,...options});if(preview.renamedContracts.length){const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n');try{await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})}catch{return}}const result=await props.runWorker('ai-import',{records,targetFilters:activeFilters.value,...options,expectedNameChanges:preview.renamedContracts});status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`;emit('changed');ElMessage.success('AI 识别结果已写入并复读验证')}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
+ try{
+  const records=chosenRecognitions.value.map(({document,...recognition})=>{const {file,...metadata}=document;return {...recognition,document:metadata}})
+  const options={autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value}
+  status.value='正在检查合同名称和导入映射，尚未写入总表'
+  const preview=await props.runWorker('ai-name-preview',{records,targetFilters:activeFilters.value,...options})
+  if(preview.renamedContracts.length){
+   const list=preview.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('\n')
+   status.value=`发现 ${preview.renamedContracts.length} 个重复合同名称，等待确认自动编号`
+   try{
+    await ElMessageBox.confirm(`以下合同名称将自动调整\n\n${list}\n\n点击“确认并导入”后才会写入总表。点击“返回检查”则不会写入任何数据。`,'确认合同名称编号',{confirmButtonText:'确认并导入',cancelButtonText:'返回检查',closeOnClickModal:false})
+   }catch{
+    status.value='已取消导入，未写入总表'
+    ElMessage.info('已返回检查，当前没有写入总表')
+    return
+   }
+  }
+  status.value='正在写入总表并复读验证'
+  const result=await props.runWorker('ai-import',{records,targetFilters:activeFilters.value,...options,expectedNameChanges:preview.renamedContracts})
+  status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`
+  emit('changed')
+  ElMessage.success('AI 识别结果已写入并复读验证')
+ }catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }
 </script>
 <template>
