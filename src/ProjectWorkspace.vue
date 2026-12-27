@@ -15,6 +15,7 @@ import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
 import {userErrorMessage} from './auth/auth'
 import {isImportableRecognition} from './recognition-list'
+import {selectAttachmentPage} from './attachment-list'
 
 const props=defineProps<{root?:Root;config:Config;library:string;busy:string;database?:LocalDB;accountId?:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
 const emit=defineEmits<{changed:[]}>()
@@ -79,7 +80,7 @@ async function scanNow(){
  loading.value=true;localError.value='';status.value='正在扫描项目文件夹'
  try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
 }
-function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[],set=new Set(selectedPaths.value);for(const d of docs)on?set.add(d.path):set.delete(d.path);selectedPaths.value=[...set]}
+function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[];selectedPaths.value=selectAttachmentPage(selectedPaths.value,docs,on,scan.value?.files||[])}
 async function syncPaths(){
  loading.value=true;localError.value='';status.value='正在扫描并同步全部项目的附件路径'
  try{
@@ -104,7 +105,9 @@ async function startRecognition(){
  try{
   records.value=await recognizeDocuments(docs,{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
   status.value=`识别结束，可导入 ${records.value.filter(x=>x.status==='ready').length} 份，待复核 ${records.value.filter(x=>['review','mixed'].includes(x.status)).length} 份`
-  acceptedPaths.value=records.value.filter(x=>x.status==='ready').map(x=>x.document.path)
+  const readyRecords=records.value.filter(x=>x.status==='ready'),selected=new Set(readyRecords.filter(x=>x.kind==='invoice').map(x=>x.document.path)),contractProjects=new Set<string>()
+  for(const record of readyRecords.filter(x=>x.kind==='contract').sort((a,b)=>a.document.path.localeCompare(b.document.path,'zh-CN'))){if(contractProjects.has(record.document.projectPath))continue;contractProjects.add(record.document.projectPath);selected.add(record.document.path)}
+  acceptedPaths.value=[...selected]
  }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;loading.value=false}
 }
 function updateReview(record:Recognition){records.value=records.value.map(r=>r.document.path===record.document.path?record:r)}
@@ -119,7 +122,9 @@ async function retryRecognition(record:Recognition){
   const [next]=await recognizeDocuments([record.document],{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
   if(!next)throw Error('单文件识别未返回结果')
   records.value=records.value.map(r=>r.document.path===record.document.path?next:r)
-  const selected=new Set(acceptedPaths.value);selected.delete(record.document.path);if(next.status==='ready')selected.add(next.document.path);acceptedPaths.value=[...selected]
+  const selected=new Set(acceptedPaths.value);selected.delete(record.document.path)
+  if(next.status==='ready'){if(next.kind==='contract')for(const other of records.value)if(other.kind==='contract'&&other.document.projectPath===next.document.projectPath)selected.delete(other.document.path);selected.add(next.document.path)}
+  acceptedPaths.value=[...selected]
   status.value=next.status==='error'?`单文件重新识别仍失败：${next.reason}`:`已重新识别 ${record.document.name}，状态：${next.status==='ready'?'可导入':next.status==='review'?'待复核':next.status==='no-match'?'未命中':'混合型号'}`
   if(next.status==='error')ElMessage.warning('该文件重新识别仍失败，可查看详情后再次重试');else ElMessage.success(status.value)
  }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;retryingPath.value='';loading.value=false}
@@ -162,7 +167,7 @@ async function importResults(){
   <div class="workspace-title"><div><span class="tile"><FolderSearch/></span><div><h2>项目扫描与 AI 识别</h2><p>扫描项目目录，一键同步全部附件路径，并筛选型号后识别合同与发票。</p></div></div><button :disabled="!root||loading||!!busy" @click="scanNow"><RefreshCw/>{{scan?'扫描刷新项目':'扫描项目'}}</button></div>
   <div v-if="!root" class="workspace-empty"><FolderSearch/><p>打开资料库后即可扫描 01_项目数据 内的各项目文件夹。</p></div>
   <template v-else>
-   <div class="workspace-actions"><div><b>{{scan?`${scan.projects.length} 个项目 · ${scan.contracts.length} 份合同文件 · ${scan.invoices.length} 张发票`:'尚未扫描'}}</b><small>实际项目统一放在 {{projectDataDir}} 内，合同直接放在合同附件目录，发票按逐票目录归档，分别放入发票、查验截图和更名证明。</small></div><button class="text" :disabled="!scan||loading" title="选择所有项目的发票，包含其他分页和筛选外的文件" @click="toggleKind(1,true)">全选发票</button><button class="text" :disabled="!scan||loading" title="选择所有项目的合同，包含其他分页和筛选外的文件" @click="toggleKind(0,true)">全选合同</button><button class="text" :disabled="!selectedPaths.length||loading" @click="selectedPaths=[]">清除选择</button></div>
+   <div class="workspace-actions"><div><b>{{scan?`${scan.projects.length} 个项目 · ${scan.contracts.length} 份合同文件 · ${scan.invoices.length} 张发票`:'尚未扫描'}}</b><small>实际项目统一放在 {{projectDataDir}} 内，合同直接放在合同附件目录，发票按逐票目录归档，分别放入发票、查验截图和更名证明。</small></div><button class="text" :disabled="!scan||loading" title="选择所有项目的发票，包含其他分页和筛选外的文件" @click="toggleKind(1,true)">全选发票</button><button class="text" :disabled="!scan||loading" title="每个项目选择一份合同，包含其他分页和筛选外的文件" @click="toggleKind(0,true)">各项目选一份合同</button><button class="text" :disabled="!selectedPaths.length||loading" @click="selectedPaths=[]">清除选择</button></div>
    <div v-if="scan&&!scan.projects.length" class="muted">未发现完整项目目录，请在 {{projectDataDir}} 内创建项目，并确认每个项目均包含 {{projectDirs.join('、')}}。</div>
    <ProjectAttachmentList v-if="scan?.projects.length" :scan="scan" v-model:selected-paths="selectedPaths" :disabled="loading||!!busy"/>
    <div v-if="scan?.unsupported.length" class="scan-warning"><TriangleAlert/>有 {{scan.unsupported.length}} 个发票目录内文件格式未支持，当前识别格式为 PDF、JPG、JPEG、PNG。</div>
