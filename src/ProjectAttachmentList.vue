@@ -14,9 +14,7 @@ const rows=computed(()=>flattenFileTree(roots.value,collapsed.value))
 const selected=computed(()=>new Set(selectedPaths.value))
 const selectable=computed(()=>filtered.value.filter(d=>d.directory<2))
 const selectedOnView=computed(()=>selectable.value.filter(d=>selected.value.has(d.path)).length)
-const projectContracts=computed(()=>new Set(selectable.value.filter(d=>d.directory===0).map(d=>d.projectPath)))
-const selectedProjectContracts=computed(()=>new Set(selectable.value.filter(d=>d.directory===0&&selected.value.has(d.path)).map(d=>d.projectPath)))
-const allOnView=computed(()=>selectable.value.length>0&&selectable.value.filter(d=>d.directory===1).every(d=>selected.value.has(d.path))&&[...projectContracts.value].every(p=>selectedProjectContracts.value.has(p)))
+const allOnView=computed(()=>selectable.value.length>0&&selectable.value.every(d=>selected.value.has(d.path)))
 const size=(n:number)=>n<1024*1024?`${(n/1024).toFixed(0)} KB`:`${(n/1024/1024).toFixed(1)} MB`
 function isOpen(key:string){return !collapsed.value.has(key)}
 function toggleNode(key:string){const next=new Set(collapsed.value);next.has(key)?next.delete(key):next.add(key);collapsed.value=next}
@@ -33,7 +31,7 @@ watch(()=>props.scan,()=>{query.value='';project.value='*';type.value='';collaps
    <select v-model="project" aria-label="筛选所属项目" :disabled="disabled"><option value="*">全部项目（{{scan.projects.length}}）</option><option v-for="p in scan.projects" :key="p.path" :value="p.path">{{p.name||'根目录项目'}}</option></select>
    <select v-model="type" aria-label="筛选附件类型" :disabled="disabled"><option value="">全部附件类型</option><option v-for="(label,i) in attachmentTypes" :key="i" :value="String(i)">{{label}}</option></select>
   </div>
-  <div class="attachment-list-info"><span><FolderTree/>项目文件夹树 <b>{{filtered.length}}</b> 个文件<span v-if="filtered.length!==scan.files.length"> / 共 {{scan.files.length}} 个</span></span><small>合同按项目单选，发票可多选，其它附件随发票自动关联</small></div>
+  <div class="attachment-list-info"><span><FolderTree/>项目文件夹树 <b>{{filtered.length}}</b> 个文件<span v-if="filtered.length!==scan.files.length"> / 共 {{scan.files.length}} 个</span></span><small>合同和发票均可多选，其它附件随发票自动关联</small></div>
   <div class="attachment-tree" role="tree" aria-label="项目文件夹树">
    <div class="attachment-tree-head"><span class="tree-check"><input type="checkbox" aria-label="选择当前视图可识别文件" :checked="allOnView" :indeterminate="selectedOnView>0&&!allOnView" :disabled="disabled||!selectable.length" @change="togglePage(($event.target as HTMLInputElement).checked)"></span><span>文件夹 / 文件</span><span>类型</span><span>大小</span></div>
    <div class="attachment-tree-scroll">
@@ -43,7 +41,7 @@ watch(()=>props.scan,()=>{query.value='';project.value='*';type.value='';collaps
       <span class="tree-kind">{{row.node.kind==='project'?'项目':'文件夹'}}</span><span class="tree-size">—</span>
      </template>
      <template v-else>
-      <div class="tree-file-name" :style="{paddingLeft:(row.depth*22+10)+'px'}"><span class="tree-branch" aria-hidden="true"></span><input v-if="row.node.item!.directory===0" type="radio" :name="'contract-'+row.node.item!.projectPath" :aria-label="'选择合同 '+row.node.item!.name" :checked="selected.has(row.node.item!.path)" :disabled="disabled" @change="toggleDocument(row.node.item!,true)"><input v-else-if="row.node.item!.directory===1" type="checkbox" :aria-label="'选择发票 '+row.node.item!.name" :checked="selected.has(row.node.item!.path)" :disabled="disabled" @change="toggleDocument(row.node.item!,($event.target as HTMLInputElement).checked)"><span v-else class="tree-no-select" title="此附件随发票自动关联">—</span><FileText/><b :title="row.node.item!.name">{{row.node.item!.name}}</b></div>
+      <div class="tree-file-name" :style="{paddingLeft:(row.depth*22+10)+'px'}"><span class="tree-branch" aria-hidden="true"></span><input v-if="row.node.item!.directory===0" type="checkbox" :aria-label="'选择合同 '+row.node.item!.name" :checked="selected.has(row.node.item!.path)" :disabled="disabled" @change="toggleDocument(row.node.item!,($event.target as HTMLInputElement).checked)"><input v-else-if="row.node.item!.directory===1" type="checkbox" :aria-label="'选择发票 '+row.node.item!.name" :checked="selected.has(row.node.item!.path)" :disabled="disabled" @change="toggleDocument(row.node.item!,($event.target as HTMLInputElement).checked)"><span v-else class="tree-no-select" title="此附件随发票自动关联">—</span><FileText/><b :title="row.node.item!.name">{{row.node.item!.name}}</b></div>
       <span class="tree-kind"><span class="attachment-type" :class="'attachment-kind-'+row.node.item!.directory">{{attachmentTypes[row.node.item!.directory]}}</span></span><span class="tree-size">{{size(row.node.item!.size)}}</span>
      </template>
     </div>

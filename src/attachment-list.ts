@@ -7,20 +7,15 @@ export function filterAttachmentDocuments(files:ProjectDocument[],query:string,p
  return files.filter(d=>(project==='*'||d.projectPath===project)&&(directory===null||d.directory===directory)&&words.every(word=>`${d.name} ${d.project} ${d.path} ${attachmentTypes[d.directory]}`.toLocaleLowerCase('zh-CN').includes(word)))
   .sort((a,b)=>collator.compare(a.projectPath,b.projectPath)||a.directory-b.directory||collator.compare(a.name,b.name))
 }
-export function selectAttachmentPage(selected:string[],documents:ProjectDocument[],on:boolean,allDocuments:ProjectDocument[]=documents){
+export function selectAttachmentPage(selected:string[],documents:ProjectDocument[],on:boolean,_allDocuments:ProjectDocument[]=documents){
  const set=new Set(selected)
- if(!on){for(const d of documents)if(d.directory<2)set.delete(d.path);return [...set]}
- const contractProjects=new Set<string>()
- for(const d of documents){
-  if(d.directory===1)set.add(d.path)
-  else if(d.directory===0&&!contractProjects.has(d.projectPath)){contractProjects.add(d.projectPath);if(!set.has(d.path)){for(const other of allDocuments)if(other.directory===0&&other.projectPath===d.projectPath)set.delete(other.path);set.add(d.path)}}
+ for(const document of documents){
+  if(document.directory>=2)continue
+  if(on)set.add(document.path)
+  else set.delete(document.path)
  }
  return [...set]
 }
-export function selectAttachmentDocument(selected:string[],document:ProjectDocument,on:boolean,allDocuments:ProjectDocument[]){
- if(document.directory!==0)return selectAttachmentPage(selected,[document],on,allDocuments)
- const set=new Set(selected)
- for(const other of allDocuments)if(other.directory===0&&other.projectPath===document.projectPath)set.delete(other.path)
- if(on)set.add(document.path)
- return [...set]
+export function selectAttachmentDocument(selected:string[],document:ProjectDocument,on:boolean,allDocuments:ProjectDocument[]=[]) {
+ return selectAttachmentPage(selected,[document],on,allDocuments)
 }
