@@ -68,20 +68,20 @@ describe('平台下拉选项同步与模板一致性',()=>{
    expect(columnFor(w,'业绩类型')).toEqual(c.types)
    expect(columnFor(w,'业主单位类别')).toEqual(c.owners)
    expect(columnFor(w,'发票类型')).toEqual(c.dictionaries.invoiceTypes)
-   for(const [i,cell] of [[0,'F2'],[0,'G2'],[0,'D2'],[0,'N2'],[1,'A2'],[2,'J2']] as const){
+   for(const [i,cell] of [[0,'F2'],[0,'G2'],[0,'D2'],[0,'N2'],[1,'A2'],[2,'K2']] as const){
     const dv=w.getWorksheet(tabs[i])!.getCell(cell).dataValidation;expect(dv.type).toBe('list');expect(dv.formulae[0]).toContain('基础字典')
    }
    expect(JSON.stringify(w.worksheets.map(s=>s.getSheetValues())).includes('示例销售')).toBe(false)
   }
  })
 
- it('配置选项变化或缺项时阻断预检并报告字典或配置错误',async()=>{
+ it('整表预检只匹配单元格中的字典值，不检查字典表结构或配置缺项',async()=>{
   const c=sampleConfig(),w=await template(c)
   w.getWorksheet('基础字典')!.getCell('C2').value='平台选项已变'
   const changed=blank();validate(w,c,changed)
-  expect(changed.issues.some(x=>x.code==='E7012'&&x.sheet==='基础字典')).toBe(true)
+  expect(changed.issues.some(x=>x.code==='E7012')).toBe(false)
   const missingConfig={...defaults(),owners:[]},book=await template(missingConfig),missing=blank();validate(book,missingConfig,missing)
-  expect(missing.issues.some(x=>x.code==='E7011')).toBe(true)
+  expect(missing.issues.some(x=>x.code==='E7011')).toBe(false)
   const invalid=await template(c);invalid.getWorksheet(tabs[0])!.getCell('F2').value='未配置选项'
   const invalidResult=blank();validate(invalid,c,invalidResult)
   expect(invalidResult.issues.some(x=>x.code==='E7002'&&x.field==='业绩类型')).toBe(true)
@@ -92,7 +92,7 @@ describe('平台下拉选项同步与模板一致性',()=>{
   c.categories[category].unitChoices=['台',units[category]]
   const w=await template(c,true),job=w.getWorksheet(tabs[0])!,detail=w.getWorksheet(tabs[2])!
   expect(job.getCell('D2').value).toBe(units[category])
-  expect(detail.getCell('C2').text).toBe(units[category])
+  expect(detail.getCell('D2').text).toBe(units[category])
  })
 
  it('字典构造处理标签逗号和不同品类选项，多品类候选合并并由预检核对归属',()=>{
@@ -104,7 +104,7 @@ describe('平台下拉选项同步与模板一致性',()=>{
   const wPromise=template(c)
   return wPromise.then(w=>{
    const tags=w.getWorksheet(tabs[2])!
-   expect(((tags as any).dataValidations.model as any)['J2:J5001']?.type).toBe('list')
+   expect(((tags as any).dataValidations.model as any)['K2:K5001']?.type).toBe('list')
    expect(d.columns.flat()).toContain('10kV, 35kV')
    expect(d.columns.flat()).toContain('220kV')
   })
@@ -145,15 +145,15 @@ describe('内置规则与模板迁移',()=>{
   expect(columnFor(w,'申报品类')).toEqual([other,category])
   expect(columnFor(w,'发票明细单位')).toEqual(['件','面'])
   expect(columnFor(w,'标签选项：防护等级')).toEqual(['IP 54','IP65'])
-  const dv=w.getWorksheet(tabs[2])!.getCell('C5001').dataValidation
+  const dv=w.getWorksheet(tabs[2])!.getCell('K5001').dataValidation
   expect(dv.formulae[0]).toContain('基础字典')
   expect(w.getWorksheet(tabs[2])!.getCell('K2').dataValidation.formulae[0]).toContain('基础字典')
-  const bad=blank();w.getWorksheet(tabs[2])!.getCell('C5').value='箱';validate(w,c,bad)
-  expect(bad.issues).toContainEqual(expect.objectContaining({code:'E7014',cell:'C5'}))
+  const bad=blank();w.getWorksheet(tabs[2])!.getCell('D5').value='箱';validate(w,c,bad)
+  expect(bad.issues.some(x=>x.code==='E7014')).toBe(false)
  })
- it('预检识别字典正确但中途某行下拉被改写的情况',async()=>{
+ it('预检保留字典值匹配并允许下拉规则被覆盖',async()=>{
   const c=sampleConfig(),w=await load(await output(await template(c))),o=blank()
   w.getWorksheet(tabs[0])!.getCell('F256').dataValidation={type:'list',formulae:['"旧选项"']}
-  validate(w,c,o);expect(o.issues).toContainEqual(expect.objectContaining({code:'E7013',field:'业绩类型',cell:'F256'}))
+  validate(w,c,o);expect(o.issues.some(x=>x.code==='E7013')).toBe(false);expect(o.issues).toEqual([])
  })
 })

@@ -110,8 +110,8 @@ export function fields(c:Config){
  return [
  [f('name','合同名称'),f('model','产品型号','型号'),f('qty','销售数量','数量'),f('unit','计量单位','单位',true,undefined,'从所选品类对应的单位中选择'),f('total','合同金额（万元）','金额',true,undefined,'单位为万元，最多六位小数。例：33900 元填 3.39'),choice('type','业绩类型',c.types,'业绩类型'),choice('ownerType','业主单位类别',c.owners,'业主单位类别'),f('owner','业主单位名称'),f('signed','合同签订日期','日期'),f('person','业主联系人','姓名'),f('phone','业主联系电话','电话'),attachment('contractFile','销售合同附件'),f('note','备注','文本',false,undefined,'最多 '+NOTE_MAX_LENGTH+' 字符，包含汉字、英文、数字、空格和标点'),
  ...(Object.keys(c.categories).length>1?[f('cat','申报品类','字典',false,categoryNames(c),'仅跨品类时指定；留空使用填写说明中的品类')]:[])],
- [choice('invoiceType','发票类型',c.dictionaries.invoiceTypes,'发票类型'),f('code','发票代码','号码',false,undefined,'纸质发票/含代码电子发票必填，10位或12位数字文本，保留前导零。数电发票留空。'),f('number','发票号码','号码',true,undefined,'按文本填写，保留前导零。'),f('date','开票日期','日期'),f('year','开票年份','自动',true,undefined,'根据开票日期计算'),money('net','开具金额（不含税/元）'),money('gross','开具金额（含税/元）'),f('buyer','购买方名称'),f('seller','销售方名称'),f('lines','发票物资明细','条数',true,undefined,'填写本张发票的明细条数，正整数。明细表按发票顺序连续填写。'),attachment('invoiceFile','发票附件'),attachment('screenFile','查验结果截图'),attachment('proofFile','销售方名称不一致证明材料',false)],
- [f('goods','货物或应税劳务、服务名称'),f('spec','规格型号','型号'),f('unit','单位','单位'),f('qty','数量','数量'),f('price','单价（不含税）','单价',true,undefined,'单价必须大于0，最多保留4位小数'),money('net','金额（不含税）'),f('rate','税率（%）','税率',true,undefined,'输入13%或0.13，免税、零税率、不征税用对应文字'),f('tax','税额','税额'),money('gross','金额（含税）'),...tags.map(n=>f('tag:'+n,n,'标签',false,undefined,'按平台要求填写此项'))]
+ [choice('invoiceType','发票类型',c.dictionaries.invoiceTypes,'发票类型'),f('code','发票代码','号码',false,undefined,'纸质发票/含代码电子发票必填，10位或12位数字文本，保留前导零。数电发票留空。'),f('number','发票号码','号码',true,undefined,'按文本填写，保留前导零。'),f('date','开票日期','日期'),f('year','开票年份','自动',true,undefined,'根据开票日期计算'),money('net','开具金额（不含税/元）'),money('gross','开具金额（含税/元）'),f('buyer','购买方名称'),f('seller','销售方名称'),attachment('invoiceFile','发票附件'),attachment('screenFile','查验结果截图'),attachment('proofFile','销售方名称不一致证明材料',false)],
+ [f('invoiceNumber','发票号码','号码',true,undefined,'填写发票信息表中的发票号码，按号码关联明细，明细行可任意顺序填写。'),f('goods','货物或应税劳务、服务名称'),f('spec','规格型号','型号'),f('unit','单位','单位'),f('qty','数量','数量'),f('price','单价（不含税）','单价',true,undefined,'单价必须大于0，最多保留4位小数'),money('net','金额（不含税）'),f('rate','税率（%）','税率',true,undefined,'输入13%或0.13，免税、零税率、不征税用对应文字'),f('tax','税额','税额'),money('gross','金额（含税）'),...tags.map(n=>f('tag:'+n,n,'标签',false,undefined,'按平台要求填写此项'))]
  ]
 }
 export type Data=Record<string,string>
@@ -130,9 +130,11 @@ export function sampleRows(c:Config=sampleConfig(),showBoth=false){
  const cat=(i:number)=>!c.categoryChoices?.length&&cats.includes(chosen[i])?chosen[i]:cats[i]||cats[0]
  const unit=(i:number)=>{const options=unitOptions(c,cat(i));return options.includes(units[cat(i)])?units[cat(i)]:options[0]}
  const number=(i:number,t:string)=>String(i).padStart(d.invoiceNumberLengths[t]?.[0]||20,'0')
+ const invoiceType=(i:number)=>{const paper=d.invoiceTypes.find(type=>d.invoiceCodePresence[type]===(i===2?'必填':'不适用'));return paper||d.invoiceTypes[1]||d.invoiceTypes[0]}
+ const invoiceNumber=(i:number)=>number(i,invoiceType(i))
  const name=(i:number)=>'示例项目'+i+'采购合同'
  return [
  [1,2].map(i=>[name(i),i===1?'KYN28A-12':'XGN2-12',i===1?3:1,unit(i-1),i===1?3.39:1.13,c.types[0],c.owners[0]||guideOwner,'示例电力有限公司','2025-01-06','示例联系人','010-00000000',`HT000${i}/`,'仅供参考',...(Object.keys(c.categories).length>1?[cat(i-1)]:[])]),
- [1,2,3].map(i=>{const t=(showBoth&&d.invoiceTypes.find(type=>d.invoiceCodePresence[type]===(i===2?'必填':'不适用')))||d.invoiceTypes[1]||d.invoiceTypes[0],path=`HT000${i===3?2:1}/FP00000${i}`;return [t,d.invoiceCodePresence[t]==='必填'?String(i).padStart(d.invoiceCodeLengths[0]||10,'0'):'',number(i,t),'2025-03-0'+i,null,i===1?20000:10000,i===1?22600:11300,'示例电力有限公司','示例电气有限公司',i===1?2:1,path+'.pdf',path+'.png','']}),
- [1,1,2,3].map(i=>{const h=i===3?2:1,profile=c.categories[cat(h-1)];return ['高压开关柜',h===2?'XGN2-12':'KYN28A-12',profile?.detailUnits?.[0]||unit(h-1),1,10000,10000,0.13,1300,11300,...fields(c)[2].filter(f=>f.k.startsWith('tag:')).map(f=>{const t=profile?.tags.find(t=>t.name===f.n);return t?.type==='选项'?t.options[0]:t?.type==='正数'?'1':t?'示例参数':''})]})]
+  [1,2,3].map(i=>{const t=(showBoth&&d.invoiceTypes.find(type=>d.invoiceCodePresence[type]===(i===2?'必填':'不适用')))||invoiceType(i),path=`HT000${i===3?2:1}/FP00000${i}`;return [t,d.invoiceCodePresence[t]==='必填'?String(i).padStart(d.invoiceCodeLengths[0]||10,'0'):'',number(i,t),'2025-03-0'+i,null,i===1?20000:10000,i===1?22600:11300,'示例电力有限公司','示例电气有限公司',path+'.pdf',path+'.png','']}),
+  [1,1,2,3].map(i=>{const h=i===3?2:1,profile=c.categories[cat(h-1)];return [invoiceNumber(i),'高压开关柜',h===2?'XGN2-12':'KYN28A-12',profile?.detailUnits?.[0]||unit(h-1),1,10000,10000,0.13,1300,11300,...fields(c)[2].filter(f=>f.k.startsWith('tag:')).map(f=>{const t=profile?.tags.find(t=>t.name===f.n);return t?.type==='选项'?t.options[0]:t?.type==='正数'?'1':t?'示例参数':''})]})]
 }

@@ -9,6 +9,8 @@ import {chromium} from 'playwright'
 import {createBridgeAuthorizer,readLocalSupabaseConfig} from './bridge-auth.mjs'
 import {requestDeviceKey} from './connector/device-key-client.mjs'
 import {startCloudDeviceChannel} from './connector/cloud-device-channel.mjs'
+import deviceIdentity from './device-identity.cjs'
+const {readDeviceIdentity}=deviceIdentity
 
 const host='127.0.0.1'
 const port=Number(process.env.NW_BRIDGE_PORT||5174)
@@ -120,6 +122,7 @@ const server=http.createServer(async(req,res)=>{
   return
  }
  const route=url.pathname
+ const isDeviceIdentity=req.method==='GET'&&route==='/api/device/identity'
  const isDeviceSign=req.method==='POST'&&route==='/api/device/sign'
  const isStatus=req.method==='GET'&&route==='/api/browser/status'
  const isPages=req.method==='GET'&&route==='/api/browser/pages'
@@ -127,11 +130,12 @@ const server=http.createServer(async(req,res)=>{
  const isClose=req.method==='POST'&&route==='/api/browser/close'
  const isMessage=req.method==='POST'&&route==='/api/platform/message'
  const isLoginDiagnostic=req.method==='POST'&&route==='/api/login-diagnostic'
- if(!isDeviceSign&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage&&!isLoginDiagnostic){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
+ if(!isDeviceIdentity&&!isDeviceSign&&!isStatus&&!isPages&&!isOpen&&!isClose&&!isMessage&&!isLoginDiagnostic){sendJson(res,404,{error:'未知的本机助手接口'},localOrigin);return}
  if(req.method==='POST'&&!localOrigin){sendJson(res,403,{error:'请从本机助手网页执行操作'},localOrigin);return}
  try{
   if(isLoginDiagnostic){const filename=await saveLoginDiagnostic(await readBody(req));sendJson(res,200,{ok:true,filename},localOrigin);return}
   await bridgeAuth(req.headers.authorization)
+  if(isDeviceIdentity){sendJson(res,200,await readDeviceIdentity(),localOrigin);return}
   if(isDeviceSign){const body=await readBody(req);const signature=await requestDeviceKey('sign',body.challenge);sendJson(res,200,{signature},localOrigin);return}
   if(isStatus){sendJson(res,200,await status(),localOrigin);return}
   if(isPages){sendJson(res,200,{pages:(await status()).pages},localOrigin);return}

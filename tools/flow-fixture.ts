@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {PDFDocument} from 'pdf-lib'
-import {defaults,sampleRows,tabs,title,dirs,units,guide,type Config} from '../src/model'
+import {defaults,sampleRows,tabs,title,dirs,units,guide,fields,type Config} from '../src/model'
 import {init,bookBytes,write} from '../src/library'
 import {load,output,template} from '../src/excel'
 import {local} from './local'
@@ -15,7 +15,8 @@ export async function flowBook(c:Config=defaults()){
  })))
  for(const row of [2,3])w.getWorksheet(tabs[0])!.getCell('D'+row).value=unit
  for(const row of [2,3,4,5])w.getWorksheet(tabs[2])!.getCell('C'+row).value=unit
- for(const row of [2,3,4]){const cell=w.getWorksheet(tabs[1])!.getCell('L'+row);cell.value=cell.text.replace('.png','.pdf')}
+ const screenCol=fields(c)[1].findIndex(f=>f.k==='screenFile')+1
+ for(const row of [2,3,4]){const cell=w.getWorksheet(tabs[1])!.getCell(row,screenCol);cell.value=cell.text.replace('.png','.pdf')}
  return load(await output(w))
 }
 export async function flowFixture(p:string){

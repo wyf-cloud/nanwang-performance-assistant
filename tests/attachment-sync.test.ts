@@ -27,6 +27,15 @@ it('空白总表一键写入四类附件，生成合同和发票记录，备份�
  const first=await bookBytes(root);expect(await syncProjectPaths(root,c)).toMatchObject({updated:0,updatedPaths:0,addedContracts:0,addedInvoices:0,backup:'',warnings:[]});expect(await bookBytes(root)).toEqual(first)
 }))
 
+it('同一项目的多份合同附件合并写入合同信息同一单元格',async()=>temp(async(_p,root)=>{
+ const paths=await project(root),extra=await put(root,paths.contract.replace('采购合同','补充合同'))
+ const result=await syncProjectPaths(root,c)
+ expect(result.addedContracts).toBe(1)
+ const w=await load(await bookBytes(root)),value=val(w,0,2,'contractFile').text
+  expect(value.split(';').sort()).toEqual([paths.contract,extra].sort())
+  expect(val(w,0,3,'contractFile').text).toBe('')
+}))
+
 it('复现已有发票路径且合同和截图为空的情况，只补缺失路径，忽略说明占位文件',async()=>temp(async(_p,root)=>{
  const paths=await project(root,'项目甲','01',{contract:true,screen:true,proof:false});await put(root,paths.b+'/03_销售方名称变更证明/名称证明.pdf.txt')
  const w=await load(await bookBytes(root));val(w,1,2,'invoiceFile').value=paths.invoice;val(w,1,2,'seller').value='人工销售方';await replace(root,title,await output(w))
@@ -50,9 +59,9 @@ it('两张发票的随机截图名称按各自目录关联，两个项目的同�
  const w=await load(await bookBytes(root));for(const p of [a,b,d]){const rows=[2,3,4].filter(r=>val(w,1,r,'invoiceFile').text===p.invoice);expect(rows).toHaveLength(1);expect(val(w,1,rows[0],'screenFile').text).toBe(p.screen);expect(val(w,1,rows[0],'proofFile').text).toBe(p.proof)}
 }))
 
-it('逐票目录内多页发票和多份证明用分号写到同一行，合同平铺文件分别登记',async()=>temp(async(_p,root)=>{
+it('逐票目录内多页发票和多份证明用分号写到同一行，合同附件合并到同一行',async()=>temp(async(_p,root)=>{
  const paths=await project(root),page=await put(root,paths.b+'/01_发票附件/第二页.pdf'),proof=await put(root,paths.b+'/03_销售方名称变更证明/补充证明.pdf');await put(root,paths.contract.replace('采购合同','补充合同'))
- expect(await syncProjectPaths(root,c)).toMatchObject({addedContracts:2,addedInvoices:1,updated:5,updatedPaths:7,warnings:[]})
+ expect(await syncProjectPaths(root,c)).toMatchObject({addedContracts:1,addedInvoices:1,updated:4,updatedPaths:7,warnings:[]})
  const w=await load(await bookBytes(root));expect(val(w,1,2,'invoiceFile').text.split(';').sort()).toEqual([paths.invoice,page].sort());expect(val(w,1,2,'proofFile').text.split(';').sort()).toEqual([paths.proof,proof].sort())
  expect(await syncProjectPaths(root,c)).toMatchObject({updated:0,backup:''})
 }))

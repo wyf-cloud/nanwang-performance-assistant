@@ -72,7 +72,7 @@ it('AI 仅汇总目标合同型号，导入发票明细并保留人工填写字�
   expect(contract.getCell(2,cf.findIndex(f=>f.k==='qty')+1).text).toBe('2')
   expect(contract.getCell(2,cf.findIndex(f=>f.k==='total')+1).text).toBe('1')
   expect(invoice.getCell(2,inf.findIndex(f=>f.k==='number')+1).text).toBe('FP000001')
-  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='lines')+1).text).toBe('1')
+  expect(detail.getCell(2,df.findIndex(f=>f.k==='invoiceNumber')+1).text).toBe('FP000001')
   expect(detail.getCell(2,df.findIndex(f=>f.k==='spec')+1).text).toBe('TARGET-A')
   expect(detail.getCell(3,df.findIndex(f=>f.k==='spec')+1).text).toBe('')
 
@@ -207,11 +207,11 @@ it('AI导入票面发票名称、完整单价并自动关联同票截图，未�
   const records:Recognition[]=[{document,kind:'invoice',status:'ready',reason:'复核',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],extracted:{complete:true,invoice:{head:{invoiceType:'电子发票（增值税专用发票）',code:'',number:'24532000000014910660',date:'2024-03-13',net:'45964.60',gross:'51940',buyer:'业主甲',seller:'供应商甲'},items:[{goods:'变压器',model:'TARGET-A',unit:'台',qty:'1',price:'45964.601769911504',net:'45964.60',rate:'13%',tax:'5975.40',gross:'51940',tags:{}}]}}}]
   expect(await applyAIRecognitions(root,c,records,'TARGET-A')).toMatchObject({invoicesAdded:1,detailsAdded:1})
   const w=await load(await bookBytes(root)),s=w.getWorksheet(tabs[1])!,d=w.getWorksheet(tabs[2])!
-  expect(s.getCell('A2').text).toBe(c.dictionaries.invoiceTypes[1]);expect(s.getCell('L2').text).toBe(screen)
-  expect(s.getCell('C2').value).toBe('24532000000014910660');expect(d.getCell('E2').value).toBe(45964.6018);expect(String(d.getCell('E2').value).split('.')[1]?.length||0).toBeLessThanOrEqual(4)
+  expect(s.getCell('A2').text).toBe(c.dictionaries.invoiceTypes[1]);expect(s.getCell('K2').text).toBe(screen)
+  expect(s.getCell('C2').value).toBe('24532000000014910660');expect(d.getCell('F2').value).toBe(45964.6018);expect(String(d.getCell('F2').value).split('.')[1]?.length||0).toBeLessThanOrEqual(4)
   expect(s.getCell('K3').text).toBe('');expect(w.getWorksheet(tabs[0])!.getCell('L2').text).toBe('')
   expect(await applyAIRecognitions(root,c,records,'TARGET-A')).toMatchObject({invoicesAdded:0,detailsAdded:0})
-  expect((await load(await bookBytes(root))).getWorksheet(tabs[2])!.getCell('E2').value).toBe(45964.6018)
+  expect((await load(await bookBytes(root))).getWorksheet(tabs[2])!.getCell('F2').value).toBe(45964.6018)
  }finally{await fs.rm(p,{recursive:true,force:true})}
 },30_000)
 
@@ -227,7 +227,7 @@ it('继续导入待复核记录时保留已识别字段并将缺失字段留空'
   const document=(directory:0|1,filePath:string):ProjectDocument=>({project:'项目甲',projectPath:'项目甲',contractFolder:'HT0003',directory,path:filePath,name:filePath.split('/').at(-1)!,size:12,file:new File(['%PDF-partial'],filePath.split('/').at(-1)!,{type:'application/pdf'})})
   const records:Recognition[]=[
    {document:document(0,contractPath),kind:'contract',status:'review',reason:'待补全',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],qualityIssues:['字段缺失'],extracted:{complete:false,contract:{head:{name:'待复核合同',owner:'',ownerType:'',signed:'',type:'',person:'',phone:'',note:''},items:[{model:'TARGET-A',qty:'',unit:'台',totalYuan:'',note:'已识别备注'}]}}},
-   {document:document(1,invoicePath),kind:'invoice',status:'review',reason:'待补全',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],qualityIssues:['字段缺失'],extracted:{complete:false,invoice:{head:{invoiceType:c.dictionaries.invoiceTypes[0],code:'',number:'',date:'',net:'',gross:'',buyer:'',seller:''},items:[{goods:'开关设备',model:'TARGET-A',unit:'台',qty:'',price:'',net:'',rate:'13%',tax:'',gross:'',tags:{}}]}}}
+   {document:document(1,invoicePath),kind:'invoice',status:'review',reason:'待补全',matchedCount:1,totalCount:1,matchedModels:['TARGET-A'],qualityIssues:['字段缺失'],extracted:{complete:false,invoice:{head:{invoiceType:c.dictionaries.invoiceTypes[0],code:'',number:'FP000003',date:'',net:'',gross:'',buyer:'',seller:''},items:[{goods:'开关设备',model:'TARGET-A',unit:'台',qty:'',price:'',net:'',rate:'13%',tax:'',gross:'',tags:{}}]}}}
   ]
   const result=await applyAIRecognitions(root,c,records,'TARGET-A')
   expect(result).toMatchObject({contractsAdded:1,invoicesAdded:1,detailsAdded:1})
@@ -235,8 +235,8 @@ it('继续导入待复核记录时保留已识别字段并将缺失字段留空'
   expect(contract.getCell(2,cf.findIndex(f=>f.k==='name')+1).text).toBe('待复核合同')
   expect(contract.getCell(2,cf.findIndex(f=>f.k==='qty')+1).text).toBe('')
   expect(contract.getCell(2,cf.findIndex(f=>f.k==='total')+1).text).toBe('')
-  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='number')+1).text).toBe('')
-  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='lines')+1).text).toBe('1')
+  expect(invoice.getCell(2,inf.findIndex(f=>f.k==='number')+1).text).toBe('FP000003')
+  expect(detail.getCell(2,df.findIndex(f=>f.k==='invoiceNumber')+1).text).toBe('FP000003')
   expect(detail.getCell(2,df.findIndex(f=>f.k==='goods')+1).text).toBe('开关设备')
   expect(detail.getCell(2,df.findIndex(f=>f.k==='qty')+1).text).toBe('')
   expect(detail.getCell(2,df.findIndex(f=>f.k==='rate')+1).text).toBe('13%')

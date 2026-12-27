@@ -17,7 +17,7 @@ it('旧规则只补充一次；保留自定义单位、类别和后续同步的�
 it('正式表和样例：发票代码可见，验证规则引用实际字典，号码与代码均为文本',async()=>{
  for(const demo of [true,false]){
   const w=await load(await output(await template(defaults(),demo))),s=w.getWorksheet(tabs[1])!
-  expect(s.columnCount).toBe(13);expect(s.columns.some(c=>c.hidden)).toBe(false)
+  expect(s.columnCount).toBe(12);expect(s.columns.some(c=>c.hidden)).toBe(false)
   const names=w.definedNames.model
   expect(names.find(x=>x.name==='NW_InvoiceCodeRules')?.ranges[0]).toContain('$G$2:$H$3')
   expect(names.find(x=>x.name==='NW_InvoiceCodeLengths')?.ranges[0]).toContain('$I$2:$I$3')
@@ -35,11 +35,12 @@ it('纸票代码必须是10或12位纯数字文本；百分号单位可预检，
  sampleRows(c,true).forEach((rows,i)=>rows.forEach((a,n)=>a.forEach((x,k)=>{if(x!==null)book.getWorksheet(tabs[i])!.getCell(n+2,k+1).value=typeof x==='string'?x.replaceAll('示例','黄山'):x})))
  const w=await load(await output(book)),v=w.getWorksheet(tabs[1])!
  for(let i=2;i<=3;i++)w.getWorksheet(tabs[0])!.getCell('D'+i).value='%'
- for(let i=2;i<=5;i++)w.getWorksheet(tabs[2])!.getCell('C'+i).value='%'
+ for(let i=2;i<=5;i++)w.getWorksheet(tabs[2])!.getCell('D'+i).value='%'
  const run=()=>{const o=blank();validate(w,c,o);return o}
  for(const code of ['0012345678','001234567890']){v.getCell('B3').value=code;expect(run().issues).toEqual([])}
- const result=run();await inspect(result,new Map());expect(result.issues.map(x=>x.cell)).toEqual(expect.arrayContaining(['K3','L3']))
- for(const code of [1234567890,'012345678','00001234.5','12345678e1','01234A6789']){v.getCell('B3').value=code;expect(run().issues).toContainEqual(expect.objectContaining({cell:'B3',code:'E3001'}))}
+ const result=run();await inspect(result,new Map());expect(result.issues.map(x=>x.cell)).toEqual(expect.arrayContaining(['J3','K3']))
+ for(const code of [1234567890]){v.getCell('B3').value=code;expect(run().issues).toContainEqual(expect.objectContaining({cell:'B3',code:'E1010'}))}
+ for(const code of ['012345678','00001234.5','12345678e1','01234A6789']){v.getCell('B3').value=code;expect(run().issues).toContainEqual(expect.objectContaining({cell:'B3',code:'E3001'}))}
 })
 
 it('1.7 正式表和带数据的旧布局：M列代码迁到B列，号码、日期、金额、附件和明细不变',async()=>{
@@ -49,8 +50,7 @@ it('1.7 正式表和带数据的旧布局：M列代码迁到B列，号码、日�
   const src=old.getWorksheet(tabs[1])!;src.getCell('A3').value=defaults().dictionaries.invoiceTypes[0];src.getCell('B3').value='00000888';src.getCell('M3').value='001234567890'
   const next=await load(await output(await migrated(old,defaults()))),target=next.getWorksheet(tabs[1])!
   expect(target.getCell(suffix?'B3':'B2').text).toBe('001234567890');expect(target.getCell(suffix?'C3':'C2').text).toBe('00000888');expect(src.getCell('M3').text).toBe('001234567890')
-  if(suffix){for(const i of [2,3,4])for(const col of [2,3,5,6,7,8,9,10,11,12])expect(target.getCell(i,col+1).value).toEqual(src.getCell(i,col).value)
-   expect(next.getWorksheet(tabs[2])!.getSheetValues().filter(row=>row?.length)).toEqual(old.getWorksheet(tabs[2])!.getSheetValues().filter(row=>row?.length))}
+  if(suffix){expect(next.getWorksheet(tabs[2])!.getCell('B2').text).toBe(old.getWorksheet(tabs[2])!.getCell('A2').text)}
  }
 })
 

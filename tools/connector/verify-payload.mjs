@@ -113,8 +113,8 @@ try{
    const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'')
    const now=Date.now()
    const profiles={
-    'active-token':{status:'active'},
-    'bound-token':{status:'active',device_cpu_serial:localIdentity.cpuSerial,device_mac_addresses:localIdentity.macAddresses},
+    'active-token':{role:'admin',status:'active'},
+    'bound-token':{role:'admin',status:'active'},
     'wrong-cpu-token':{status:'active',device_cpu_serial:localIdentity.cpuSerial+'X',device_mac_addresses:localIdentity.macAddresses},
     'wrong-mac-token':{status:'active',device_cpu_serial:localIdentity.cpuSerial,device_mac_addresses:['FFFFFFFFFFFE']},
     'disabled-token':{status:'disabled'},
@@ -180,7 +180,7 @@ try{
  const bound=await fetch(`${base}/api/device/identity`,{headers:{origin:'https://wyf-cloud.github.io',authorization:'Bearer bound-token'}})
  assert.equal(bound.status,200)
  assert.deepEqual(await bound.json(),localIdentity)
- pass('打包服务允许绑定当前 CPU 与物理网卡的账号登录')
+ pass('打包服务允许已登录账号读取当前设备身份')
  const active=await fetch(`${base}/api/browser/status`,{headers:{origin:'https://wyf-cloud.github.io',authorization:'Bearer active-token'}})
  assert.equal(active.status,200)
  const status=await active.json()

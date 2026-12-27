@@ -49,7 +49,7 @@ async function sampleStructure(root:Root,c:Config,first:boolean){
 export async function init(root:Root,c:Config){
  await write(root,title,await buildTemplate(c))
  for(const p of [projectDataDir,reportDir,reports+'/录入报告',reports+'/失败记录',checkDir,logs+'/平台录入日志',logs+'/系统异常日志',backupDir])await dir(root,p,true)
- await write(root,'资料填写说明.txt','\uFEFF南网业绩助手 V1.9\r\n新建或打开资料库后即可填写总表。请从“00_填写样例（仅供参考）”中复制 XXX项目1 文件夹，粘贴到资料库根目录的 01_项目数据 内并改为实际项目名称。每个实际项目内建立 01_合同附件、02_发票附件。合同文件直接放在 01_合同附件 下；每张发票在 02_发票附件 下建立 发票_01、发票_02 等目录，各自包含 01_发票附件、02_发票查验截图、03_销售方名称变更证明。正式资料放在实际项目内，样例目录会被扫描跳过。新资料库根目录只保留总表、说明、样例、01_项目数据 和 02—04 输出目录。点击“同步总表附件路径”可一键写入全部项目的合同、发票、查验截图和更名证明路径，无需勾选，写入前自动备份。勾选仅用于 AI 识别，识别导入前请复核。合同金额用万元，发票金额用元。发票明细条数须与物资明细行数一致。物资明细按发票顺序连续填写，可按申报范围只录入部分物资；此时明细与票面金额差异列为警告供核对，不阻断进入下一步。\r\n每次修改后保存并关闭工作簿，再执行整表预检。样例不可上传。\r\n所有合同与发票仅保存草稿，请人工审核后自行盖章和提交。')
+ await write(root,'资料填写说明.txt','\uFEFF南网业绩助手 V1.9\r\n新建或打开资料库后即可填写总表。请从“00_填写样例（仅供参考）”中复制 XXX项目1 文件夹，粘贴到资料库根目录的 01_项目数据 内并改为实际项目名称。每个实际项目内建立 01_合同附件、02_发票附件。合同文件直接放在 01_合同附件 下；每张发票在 02_发票附件 下建立 发票_01、发票_02 等目录，各自包含 01_发票附件、02_发票查验截图、03_销售方名称变更证明。正式资料放在实际项目内，样例目录会被扫描跳过。新资料库根目录只保留总表、说明、样例、01_项目数据 和 02—04 输出目录。点击“同步总表附件路径”可一键写入全部项目的合同、发票、查验截图和更名证明路径，无需勾选，写入前自动备份。勾选仅用于 AI 识别，识别导入前请复核。合同金额用万元，发票金额用元。物资明细每行填写对应发票号码，程序按发票号码关联，明细可以不按发票顺序填写，可按申报范围只录入部分物资。\r\n每次修改后保存并关闭工作簿，再执行整表预检。整表预检检查单元格数据类型、重复记录和字典选项值，下拉规则本身不参与预检。样例不可上传。\r\n所有合同与发票仅保存草稿，请人工审核后自行盖章和提交。')
  await sampleStructure(root,c,true)
 }
 // Remove only empty legacy category directories at the library root. A non-recursive
@@ -128,9 +128,13 @@ export async function applyInvoicePaths(root:Root,c:Config,invoices:import('./pr
 }export async function checkFile(f:File){const ext=f.name.split('.').pop()!.toLowerCase(),sig=new Uint8Array(await f.slice(0,10).arrayBuffer()),s=String.fromCharCode(...sig)
  if(ext==='pdf'&&s.startsWith('%PDF-')){const pdf=await PDFDocument.load(await f.arrayBuffer(),{throwOnInvalidObject:true,updateMetadata:false});if(pdf.getPageCount()>0)return}
  if((ext==='png'&&s.startsWith('\x89PNG\r\n\x1a\n'))||(['jpeg','jpg'].includes(ext)&&s.startsWith('\xff\xd8\xff'))){const im=await createImageBitmap(f);im.close();return}throw Error('格式、文件内容或扩展名不匹配')}
-export async function inspect(o:Result,files:Map<string,File>,onProgress=(s:string)=>{}){
+export async function inspect(o:Result,files:Map<string,File>,onProgress=(s:string)=>{},validateFiles=true,c?:Config){
+ if(!validateFiles){
+  for(const [path,f] of files){o.attachments.push({path,size:f.size,hash:await hash(f)});if(o.attachments.length%20===0)onProgress(`记录附件 ${o.attachments.length} / ${files.size}`)}
+  o.attachments.sort((a,b)=>a.path.localeCompare(b.path));return
+ }
  const used=new Set<string>(),seen=new Map<string,string>(),paths=[...files.keys()]
- async function group(row:Row,i:number){const {d}=row,pattern=dirs[i]+'/'+(d[fileKeys[i]]||'请填写文件名'),col=[12,11,12,13][i]
+ async function group(row:Row,i:number){const {d}=row,pattern=dirs[i]+'/'+(d[fileKeys[i]]||'请填写文件名'),col=c?fields(c)[row.s===0?0:1].findIndex(f=>f.k===fileKeys[i])+1:[11,10,11,12][i]
  if(!d[fileKeys[i]]&&o.issues.some(issue=>issue.sheet===tabs[row.s===0?0:1]&&issue.cell===String.fromCharCode(64+col)+row.r&&issue.code==='E3010'))return
  const {files:ls,missing}=matchingFiles(paths,i,d)
  const problem=(why:string,detail:string,code='E5001',review=false)=>{addError(o,why,detail,code,tabs[row.s===0?0:1],String.fromCharCode(64+col)+row.r,review?'REVIEW':'ERROR');Object.assign(o.issues.at(-1)!,{field:dirs[i].slice(3),r:row.r,col,expected:pattern,actual:`${ls.length} 个文件`,context:{ht:d.ht,fp:d.fp||'',name:mask('name',d.name||'')}})}
@@ -144,9 +148,9 @@ export async function inspect(o:Result,files:Map<string,File>,onProgress=(s:stri
  for(const p of files.keys())if(!used.has(p))addError(o,'附件已存在但尚未关联总表：'+p,'在资料工作台点击“同步总表附件路径”，再核对项目和发票归属；无关文件移出正式目录','E5005','附件目录')
  o.attachments.sort((a,b)=>a.path.localeCompare(b.path))}
 export const configKey=(c:Config)=>digest(ruleVersion+JSON.stringify(normalizeConfig(c)))
-export async function audit(root:Root,c:Config,onProgress=(s:string)=>{}){const o=blank();try{c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并核验三张业务表');const b=await bookBytes(root);o.hash=digest(b);validate(await load(b),c,o);onProgress('核验附件内容和指纹');await inspect(o,await index(root),onProgress)}catch(e:any){addError(o,'检查未完成：'+e.message,'检查目录权限、总表名称和文件格式','E9001')}
+export async function audit(root:Root,c:Config,onProgress=(s:string)=>{}){const o=blank();try{c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并检查数据类型、重复记录和字典选项值');const b=await bookBytes(root);o.hash=digest(b);validate(await load(b),c,o);onProgress('记录附件指纹');await inspect(o,await index(root),onProgress, false)}catch(e:any){addError(o,'检查未完成：'+e.message,'检查目录权限、总表名称和文件格式','E9001')}
  o.pass=!o.issues.some(x=>x.level!=='WARNING');return o}
-export async function recheck(root:Root,c:Config,o:Result){if(!o.pass||o.config!==configKey(c)||digest(await bookBytes(root))!==o.hash)throw Error('总表或规则已变化，请重新执行整表检查');const files=await index(root);if(files.size!==o.attachments.length)throw Error('附件数量改变，请重新检查');for(const a of o.attachments){const f=files.get(a.path);if(!f||f.size!==a.size||await hash(f)!==a.hash)throw Error('附件已改变，请重新检查：'+a.path)}}
+export async function recheck(root:Root,c:Config,o:Result){if(!o.pass||o.config!==configKey(c)||digest(await bookBytes(root))!==o.hash)throw Error('总表或规则已变化，请重新执行整表检查');const files=await index(root);for(const a of o.attachments){const f=files.get(a.path);if(!f||f.size!==a.size||await hash(f)!==a.hash)throw Error('附件已改变，请重新检查：'+a.path)}}
 export async function saveAudit(root:Root,o:Result){try{await write(root,reportDir+'/'+o.id+'.xlsx',await report(o));await write(root,checkDir+'/'+o.id+'.log',log(o))}catch(e:any){o.pass=false;addError(o,'日志或报告写入失败：'+e.message,'检查文件夹写入权限和剩余空间，重新校验','E9002');try{await write(root,logs+'/系统异常日志/'+o.id+'.log',log(o))}catch{/** UI keeps local fallback */}}}
 export async function mark(root:Root,o:Result){const b=await bookBytes(root);if(digest(b)!==o.hash)throw Error('工作簿已变化，请先重新检查');await write(root,reportDir+'/标注副本_'+stamp()+'.xlsx',await annotated(b,o.issues))}
 

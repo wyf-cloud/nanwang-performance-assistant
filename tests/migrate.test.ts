@@ -21,10 +21,10 @@ describe('旧版七表迁移',()=>{
   expect(contract.getCell('D2').text).toBe('面')
   expect(contract.getCell('L2').text).toBe('HT0001/')
   expect(bill.getCell('C2').text).toBe('00000000000000000001')
+  expect(bill.getCell('J2').text).toBe('HT0001/FP000001.*')
   expect(bill.getCell('K2').text).toBe('HT0001/FP000001.*')
-  expect(detail.getCell('A2').text).toBe('高压开关柜')
-  expect(bill.getCell('J2').value).toBe(1)
-  expect(detail.getCell('J2').text).toBe('10kV')
+  expect(detail.getCell('B2').text).toBe('高压开关柜')
+  expect(detail.getCell('K2').text).toBe('10kV')
  })
  it('同一合同有多条业绩时停止迁移且保留原件',async()=>{
   const old=await fixture(true);old.subject='正式';old.getWorksheet(guide)!.getCell('B2').value='NW:1.5:DATA'

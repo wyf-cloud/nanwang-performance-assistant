@@ -67,13 +67,13 @@ export async function template(config:Config,isSample=false){
  const defaultCat=lists.cats.length===1?lists.cats[0]:isSample?(!c.categoryChoices?.length&&lists.cats.includes(Object.keys(units)[63])?Object.keys(units)[63]:lists.cats[0]):''
  const instructions=[['南网业绩助手',isSample?'填写样例  /  仅供参考，不可导入':'供应商业绩申报总表  /  '+c.batch],['模板标记',`NW:${version}:${isSample?'DEMO':'DATA'}`],['申报品类 ↓',defaultCat],
  ['01   合同信息','先在上方选择品类。每份合同一行，金额填万元，销售数量不带单位。'+(fs[0].length>13?'跨品类时可展开 N 列单独选择。':'')],
- ['02   发票信息','纸质票及含代码电子票填 B 列代码，数电票留空。C 列填号码，代码和号码均用文本。每票一行，金额填元，J 列填明细条数。'],
- ['03   发票物资明细','每条明细一行，按发票信息的顺序连续填写，各张发票条数应与发票信息一致。发票按项目及购买方关联合同，对应多份合同时需核对归属。税率示例：13%。'],
+ ['02   发票信息','纸质票及含代码电子票填 B 列代码，数电票留空。C 列填号码，代码和号码均用文本。每票一行，金额填元。'],
+ ['03   发票物资明细','每条明细一行，填写对应的发票号码，程序按发票号码关联发票，明细行可以不按发票顺序填写。发票按项目及购买方关联合同，对应多份合同时需核对归属。税率示例：13%。'],
  ['04   附件','项目统一放在 01_项目数据/项目名称/ 下，合同直接放在 01_合同附件；02_发票附件 下按 发票_01、发票_02 分组，每组包含发票、查验截图、更名证明三个目录。填写相对于资料库根目录的路径，多个文件用分号隔开。'],
  ['05   检查','黄色为必填，蓝色为自动计算，日期格式为 YYYY-MM-DD。保存并关闭工作簿后在助手中预检。'],
- ['下拉选项','下拉选项已内置，请直接从表内列表选择。旧版资料库沿用已保存的选项；需要更新模板时使用资料工作台的迁移模板，并核对副本。']]
+ ['下拉选项','下拉选项已内置，可直接选择，也可复制粘贴覆盖。整表预检按字典值匹配，不按下拉规则本身拦截。旧版资料库沿用已保存的选项；需要更新模板时使用资料工作台的迁移模板，并核对副本。']]
  instructions.forEach((a,i)=>{const r=intro.addRow(a);r.height=i===0?52:i===4||i===5?60:42;label(r.getCell(1),i===0?navy:i===10?'FFF2CA':i===11?pale:'E2F2F0',i===0?white:navy);label(r.getCell(2),i===0?navy:i%2?'F1F6F8':white,i===0?white:navy,i===0,i===0?16:11)})
- const selector=intro.getCell('B3');selector.fill=fill('FFF2CA');selector.protection={locked:false};selector.dataValidation={type:'list',formulae:[lists.formula.get('cat')!],showErrorMessage:true,error:'请从列表选择申报品类'}
+ const selector=intro.getCell('B3');selector.fill=fill('FFF2CA');selector.protection={locked:false};selector.dataValidation={type:'list',formulae:[lists.formula.get('cat')!],showErrorMessage:false,error:'请从列表选择申报品类'}
  const ex=sampleRows(c,true)
  if(isSample)for(const [sheetIndex,key,category] of [[0,'contractFile',0],[1,'invoiceFile',1],[1,'screenFile',2],[1,'proofFile',3]] as const){const col=fs[sheetIndex].findIndex(f=>f.k===key);for(const row of ex[sheetIndex])if(col>=0&&row[col])row[col]=sampleAttachmentPath(category,ex[sheetIndex].indexOf(row)+1)}
  if(isSample){const owner=fs[0].findIndex(f=>f.k==='owner'),buyer=fs[1].findIndex(f=>f.k==='buyer');ex[0][1][owner]='示例电力乙有限公司';ex[1][2][buyer]='示例电力乙有限公司'}
@@ -91,13 +91,22 @@ export async function template(config:Config,isSample=false){
  const letter=col.letter,ref=letter+'2';const dv:any={allowBlank:!f.required,showErrorMessage:true,errorTitle:'格式不符',error:f.help,showInputMessage:true,promptTitle:f.n.slice(0,30),prompt:f.help}
  const key=listKey(i,f),source=lists.formula.get(key)
  if(source&&source.length>255)throw Error(f.n+' 的下拉公式过长，请检查品类及标签配置')
- if(source)Object.assign(dv,{type:'list',formulae:[source],errorStyle:'stop',showErrorMessage:!lists.mixed.has(key)})
+ if(source)Object.assign(dv,{type:'list',formulae:[source],errorStyle:'warning',showErrorMessage:false})
  else if(f.t==='字典')Object.assign(dv,{type:'custom',formulae:[`${ref}=""`],errorStyle:'stop',error:'请更新助手，再生成空白总表或迁移模板'})
  else if(f.k==='note')Object.assign(dv,{type:'textLength',operator:'lessThanOrEqual',formulae:[NOTE_MAX_LENGTH],errorStyle:'stop',error:'备注最多 '+NOTE_MAX_LENGTH+' 字符，请缩短后填写'})
- else if(f.k==='price')Object.assign(dv,{type:'custom',formulae:[`AND(ISNUMBER(${ref}),${ref}>0,${ref}=ROUND(${ref},4))`],errorStyle:'stop',error:'单价（不含税）必须大于0，且最多保留4位小数'})
- else if(f.t==='税率')Object.assign(dv,{type:'custom',formulae:[`OR(AND(ISNUMBER(${ref}),${ref}>=0,${ref}<=1),${ref}="免税",${ref}="零税率",${ref}="不征税")`]})
+ else if(f.t==='税率')Object.assign(dv,{type:'custom',formulae:[`OR(AND(ISNUMBER(${ref}),${ref}>=0,${ref}<=1,${ref}=ROUND(${ref},2)),${ref}="免税",${ref}="零税率",${ref}="不征税")`],errorStyle:'stop',error:'税率数值最多保留2位小数，或填写免税、零税率、不征税'})
  else if(f.t==='条数')Object.assign(dv,{type:'whole',operator:'between',formulae:[1,5000]})
- else if(numeric)Object.assign(dv,{type:'decimal',operator:f.t==='税额'?'greaterThanOrEqual':'greaterThan',formulae:[0]})
+ else if(numeric){
+  const integerCategories=lists.cats.filter(cat=>c.categories[cat]?.integer===true)
+  const categoryRef=i===0&&fs[0].some(x=>x.k==='cat')?`IF($N2="",'填写说明'!$B$3,$N2)`:`'填写说明'!$B$3`
+  const integerQty= f.t==='数量' && integerCategories.length>0
+    ? `IF(OR(${integerCategories.map(cat=>`${categoryRef}="${cat.replaceAll('"','""')}"`).join(',')}),0,12)`
+    : '12'
+  const precision=f.k==='price'?4:f.k==='total'?6:f.t==='数量'?integerQty:f.t==='金额'||f.t==='税额'?2:null
+  const checks=[`ISNUMBER(${ref})`,`${ref}${f.t==='税额'?'>=':'>'}0`]
+  if(precision!==null)checks.push(`${ref}=ROUND(${ref},${precision})`)
+  Object.assign(dv,{type:'custom',formulae:[`AND(${checks.join(',')})`],errorStyle:'stop',error:precision===null?f.help:f.t==='数量'?'数量按品类要求填写整数或最多12位小数':f.n+'最多保留'+precision+'位小数'})
+ }
  else if(f.t==='日期')Object.assign(dv,{type:'date',operator:'between',formulae:[new Date('1900-01-01'),new Date('2099-12-31')]})
  else if(f.k==='code')Object.assign(dv,{type:'custom',allowBlank:false,formulae:[codeValidation]})
  else if(['号码','电话','编号'].includes(f.t))Object.assign(dv,{type:'custom',formulae:[`ISTEXT(${ref})`]})
@@ -126,7 +135,7 @@ export async function template(config:Config,isSample=false){
 function listKey(i:number,f:Field){return i===2&&f.k==='unit'?'detailUnit':f.k}
 // ExcelJS stores whole ranges at creation and individual addresses on import.
 // A correct dictionary alone does not prove that a dropdown still points to it.
-function verifyLists(s:Excel.Worksheet,ff:Field[],i:number,lists:ReturnType<typeof dictionary>,out:Result){
+function verifyLists(s:Excel.Worksheet,ff:Field[],i:number,lists:ReturnType<typeof dictionary>,out:Result,reportProblems=true){
  const model=(s as any).dataValidations.model as Record<string,Excel.DataValidation>
  ff.forEach((field,j)=>{
   const key=listKey(i,field),want=lists.formula.get(key)
@@ -141,13 +150,14 @@ function verifyLists(s:Excel.Worksheet,ff:Field[],i:number,lists:ReturnType<type
   }
  })
 }
-export function verifyHeader(w:Excel.Workbook,config:Config,out:Result){
+export function verifyHeader(w:Excel.Workbook,config:Config,out:Result,reportProblems=true){
  const marker=w.getWorksheet(guide)?.getCell('B2').text
- if(marker!==`NW:${version}:DATA`||w.subject==='DEMO')addError(out,'样例、标记缺失或模板版本不匹配','使用程序新建的正式模板；旧版请另存迁移副本')
- const all=[guide,...tabs,dict]; for(const name of all)if(!w.getWorksheet(name))addError(out,'缺少工作表：'+name,'从标准模板恢复工作表')
- for(const s of w.worksheets)if(!all.includes(s.name))addError(out,'出现非标准工作表：'+s.name,'将非申报数据移至其他工作簿')
+ const all=[guide,...tabs,dict]
+ if(reportProblems&&(marker!==`NW:${version}:DATA`||w.subject==='DEMO'))addError(out,'样例、标记缺失或模板版本不匹配','使用程序新建的正式模板；旧版请另存迁移副本')
+ for(const name of all)if(reportProblems&&!w.getWorksheet(name))addError(out,'缺少工作表：'+name,'从标准模板恢复工作表')
+ for(const sh of w.worksheets)if(reportProblems&&!all.includes(sh.name))addError(out,'出现非标准工作表：'+sh.name,'将非申报数据移至其他工作簿')
  const fs=fields(config),d=w.getWorksheet(dict),expected=dictionary(config,fs)
- if(d&&marker===`NW:${version}:DATA`){
+ if(reportProblems&&d&&marker===`NW:${version}:DATA`){
   expected.headers.forEach((name,index)=>{
    const want=[name,...expected.columns[index]],col=d.getColumn(index+1)
    let mismatch=want.findIndex((v,i)=>{const x=d.getCell(i+1,index+1);return x.text!==v||!!x.formula})
@@ -156,13 +166,16 @@ export function verifyHeader(w:Excel.Workbook,config:Config,out:Result){
   })
   if(d.getRow(1).actualCellCount>expected.headers.length)addError(out,'总表存在过期字典列','按当前规则迁移总表','E7012',dict)
  }
- fs.forEach((ff,i)=>{const s=w.getWorksheet(tabs[i]);if(!s)return
- if(marker===`NW:${version}:DATA`)verifyLists(s,ff,i,expected,out)
- if(s.state!=='visible')addError(out,'业务表已隐藏','取消隐藏并核对所有数据','E1011',s.name);if(s.model.merges?.length)addError(out,'存在合并单元格','取消合并并逐行补齐数据','E1002',s.name,s.model.merges[0]);ff.forEach((f,j)=>{const x=s.getCell(1,j+1);if(x.text!==(f.required?'*':'')+f.n)addError(out,'表头错误：'+x.text,'该列应为 '+f.n+'，请恢复模板','E1001',s.name,x.address)})
- if(s.actualColumnCount>ff.length||s.columnCount>ff.length&&s.getRow(1).cellCount>ff.length)addError(out,'存在额外列','请核对模板版本和基础字典','E1001',s.name)
- });return fs
+ fs.forEach((ff,i)=>{const sh=w.getWorksheet(tabs[i]);if(!sh)return
+  if(reportProblems&&marker===`NW:${version}:DATA`)verifyLists(sh,ff,i,expected,out,true)
+  if(reportProblems&&sh.state!=='visible')addError(out,'业务表已隐藏','取消隐藏并核对所有数据','E1011',sh.name)
+  if(reportProblems&&sh.model.merges?.length)addError(out,'存在合并单元格','取消合并并逐行补齐数据','E1002',sh.name,sh.model.merges[0])
+  ff.forEach((f,j)=>{const x=sh.getCell(1,j+1);if(reportProblems&&x.text!==(f.required?'*':'')+f.n)addError(out,'表头错误：'+x.text,'该列应为 '+f.n+'，请恢复模板','E1001',sh.name,x.address)})
+  if(reportProblems&&(sh.actualColumnCount>ff.length||sh.columnCount>ff.length&&sh.getRow(1).cellCount>ff.length))addError(out,'存在额外列','请核对模板版本和基础字典','E1001',sh.name)
+ })
+ return fs
 }
-export function readRows(w:Excel.Workbook,config:Config,out:Result){const fs=verifyHeader(w,config,out)
+export function readRows(w:Excel.Workbook,config:Config,out:Result,options:{typeOnly?:boolean}={}){const typeOnly=options.typeOnly===true,fs=verifyHeader(w,config,out,!typeOnly)
  fs.forEach((ff,i)=>{const s=w.getWorksheet(tabs[i]);if(!s)return
  s.eachRow((r,n)=>{if(n===1)return;const row:Row={s:i,r:n,d:{},types:{}};let used=false
  ff.forEach((f,j)=>{const x=r.getCell(j+1),v=x.value;let value='',type='空白'
@@ -170,17 +183,17 @@ export function readRows(w:Excel.Workbook,config:Config,out:Result){const fs=ver
  else if(v instanceof Date){type='日期';value=Number.isFinite(v.valueOf())&&v.valueOf()%86400000===0?v.toISOString().slice(0,10):'无效日期或含时间'}
  else if(typeof v==='number'){type='数值';value=String(v)}else if(typeof v==='string'){value=v;type='文本'}else if(v!=null){type='非法类型';value=x.text||'[异常值]'}
  if(type!=='自动'&&(value!==''||type==='非法类型'))used=true;row.d[f.k]=value;row.types[f.k]=type})
- if(r.cellCount>ff.length)r.eachCell((x,j)=>{if(j>ff.length&&x.value!=null)addError(out,'未知列中含数据','请将数据移至对应字段','E1003',s.name,x.address)})
- if(used){row.s=[0,2,3][i];out.rows[row.s].push(row);if(r.hidden){addError(out,'存在隐藏或被筛选的数据行','取消隐藏并清除筛选后核对本行','E1011',s.name,'A'+n);Object.assign(out.issues.at(-1)!,{r:n,col:1,field:ff[0].n,context:Object.fromEntries(['ht','yj','fp','mx'].filter(k=>row.d[k]).map(k=>[k,row.d[k]]))})}}
+ if(r.cellCount>ff.length)r.eachCell((x,j)=>{if(!typeOnly&&j>ff.length&&x.value!=null)addError(out,'未知列中含数据','请将数据移至对应字段','E1003',s.name,x.address)})
+ if(used){row.s=[0,2,3][i];out.rows[row.s].push(row);if(!typeOnly&&r.hidden){addError(out,'存在隐藏或被筛选的数据行','取消隐藏并清除筛选后核对本行','E1011',s.name,'A'+n);Object.assign(out.issues.at(-1)!,{r:n,col:1,field:ff[0].n,context:Object.fromEntries(['ht','yj','fp','mx'].filter(k=>row.d[k]).map(k=>[k,row.d[k]]))})}}
  })});
- normalizeRows(w,config,out)
+ normalizeRows(w,config,out,!typeOnly)
  return [fs[0],fs[0],fs[1],fs[2],fs[2]]
 }
 export {migrated} from './migrate'
 export function issueValues(x:Issue){const d=x.context;return [x.level,x.code,x.sheet,x.r||'',x.col||'',x.cell,x.field,d.ht,d.name,d.yj,d.fp,d.mx,d.cat,x.raw,x.actual,x.expected,x.why,x.fix]}
 export const columns=['级别','代码','工作表','行','列','单元格','字段','合同ID','合同名称','业绩ID','发票ID','明细ID','品类','原值','实际类型','预期','问题','修改建议']
 export function totals(o:Result){return ['ERROR','REVIEW','WARNING'].map(l=>o.issues.filter(x=>x.level===l).length)}
-export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式','整份总表 · 一项错误暂停全部'],...tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length]),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
+export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式','整份总表 · 数据类型、重复记录和字典选项值'],...tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length]),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
 export function log(o:Result){return '\uFEFF南网业绩助手  /  数据校验日志\r\n'+summary(o).map(a=>a.join('：')).join('\r\n')+'\r\n'+o.issues.map(x=>'\r\n'+issueValues(x).map((v,i)=>v==null||v===''?'':columns[i]+'：'+String(v).replace(/[\r\n\t]/g,' ')).filter(Boolean).join('\r\n')).join('\r\n')+'\r\n'}
 export function report(o:Result){const w=new Excel.Workbook(),s=grid(w,'检查结果汇总',['检查项目','结果']);s.getColumn(1).width=25;s.getColumn(2).width=64;summary(o).forEach(a=>{const r=s.addRow(a);label(r.getCell(1),pale,navy)})
  const sheets=['字段错误明细','业务逻辑错误','附件检查结果','待核实及警告'].map(n=>{const sh=grid(w,n,columns);[9,13,14,16,17,18].forEach(i=>sh.getColumn(i).width=i>15?50:30);return sh})

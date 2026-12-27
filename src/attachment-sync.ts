@@ -23,8 +23,10 @@ function groupsFor(scan:ProjectScan){
  const groups=new Map<string,Group>()
  for(const d of [...scan.contracts,...scan.invoices]){
   const modern=d.directory===1?invoiceFolder(d):''
-  const folder=modern||(d.contractFolder?join(d.projectPath,dirs[d.directory],d.contractFolder):'')
-  const id=d.directory===0&&folder?key(folder):modern?key(modern):key(d.path)
+  // All contract attachments in one project belong to the single contract row.
+  // Invoice folders remain separate groups because each invoice has its own form.
+  const folder=d.directory===0?join(d.projectPath,dirs[0]):modern||(d.contractFolder?join(d.projectPath,dirs[d.directory],d.contractFolder):'')
+  const id=d.directory===0?'contract:'+key(d.projectPath||folder||d.path):modern?key(modern):key(d.path)
   const group=groups.get(id)||{id,kind:d.directory as 0|1,project:d.projectPath,folder,docs:[],related:[]}
   group.docs.push(d);groups.set(id,group)
  }
@@ -141,7 +143,7 @@ export async function synchronizeWorkbookAttachments(root:Root,c:Config,w:Excel.
    }
   }
  }
- for(const row of new Set(allGroups.filter(g=>g.kind===1&&g.row&&!g.blocked).map(g=>g.row!)))if(tokens(text(1,row,'screenFile')).length>1)notes.add(`${tabs[1]}第 ${row} 行关联了多张查验截图，整表预检要求每张发票对应 1 张截图，请核对`)
+ for(const row of new Set(allGroups.filter(g=>g.kind===1&&g.row&&!g.blocked).map(g=>g.row!)))if(tokens(text(1,row,'screenFile')).length>1)notes.add(`${tabs[1]}第 ${row} 行关联了多张查验截图，录入时每张发票对应 1 张截图，请核对`)
  const counts={contractFile:0,invoiceFile:0,screenFile:0,proofFile:0};let updated=0,updatedPaths=0
  for(const [kind,sheet] of sheets.entries())sheet.eachRow((r,n)=>{if(n>1)for(const field of kind===0?[pathFields[0]]:pathFields.slice(1)){
   const cell=r.getCell(column(kind,field)),value=cell.text

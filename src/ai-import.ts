@@ -156,7 +156,7 @@ function verifyRows(expected:Excel.Worksheet,actual:Excel.Worksheet,rows:number[
 function invoiceValues(r:ImportRecognition,matched:InvoiceItem[],defs:ReturnType<typeof fields>[number],category:string){
  const head=r.extracted!.invoice!.head
  const decimalNumber=(raw:string)=>optionalDecimal(raw)?.toNumber()
- const values:Record<string,unknown>={invoiceType:head.invoiceType.trim()||undefined,code:head.code.trim()||undefined,number:head.number.trim()||undefined,date:head.date.trim()||undefined,net:decimalNumber(head.net),gross:decimalNumber(head.gross),buyer:head.buyer.trim()||undefined,seller:head.seller.trim()||undefined,lines:matched.length||undefined,invoiceFile:r.document.path}
+ const values:Record<string,unknown>={invoiceType:head.invoiceType.trim()||undefined,code:head.code.trim()||undefined,number:head.number.trim()||undefined,date:head.date.trim()||undefined,net:decimalNumber(head.net),gross:decimalNumber(head.gross),buyer:head.buyer.trim()||undefined,seller:head.seller.trim()||undefined,invoiceFile:r.document.path}
  if(category)values.cat=category
  return values
 }
@@ -207,7 +207,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
   applyObject(contractSheet,row,contractDefs,values)
   if(wasEmpty)contractsAdded++;else contractsMerged++
  }
- const pathColumn=findCell(invoiceDefs,'invoiceFile'),numberColumn=findCell(invoiceDefs,'number'),linesColumn=findCell(invoiceDefs,'lines')
+ const pathColumn=findCell(invoiceDefs,'invoiceFile'),numberColumn=findCell(invoiceDefs,'number')
  const aiByRow=new Map<number,{recognition:ImportRecognition;items:InvoiceItem[];values:Record<string,unknown>}>()
  for(const r of invoices){
   const matches=invoiceItemsForImport(r,filters)
@@ -230,29 +230,29 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
  }
  const activeRows:number[]=[]
  for(let row=2;row<=5001;row++)if(!rowBlank(invoiceSheet,row,invoiceDefs)||aiByRow.has(row))activeRows.push(row)
- const existingDetailRows:any[][]=[];for(let row=2;row<=detailSheet.actualRowCount;row++)if(!rowBlank(detailSheet,row,detailDefs))existingDetailRows.push(detailDefs.map((_,i)=>detailSheet.getCell(row,i+1).value as any))
- let cursor=0;const groups=new Map<number,any[]>()
- for(const row of activeRows){
-  const ai=aiByRow.get(row),wasEmpty=ai?rowBlank(invoiceSheet,row,invoiceDefs):false,lineText=String(invoiceSheet.getCell(row,linesColumn).text||'').trim(),oldCount=lineText?Number(lineText):0
-  if(!Number.isInteger(oldCount)||oldCount<0)throw Error(`发票明细条数格式异常，发票行 ${row}`)
-  const group=existingDetailRows.slice(cursor,cursor+oldCount);if(group.length!==oldCount)throw Error(`现有发票明细分组与行数不一致，请先预检总表（发票行 ${row}）`);cursor+=oldCount
-  if(ai&&oldCount&&oldCount!==ai.items.length)throw Error(`发票已有 ${oldCount} 条物资明细，AI 识别为 ${ai.items.length} 条，已保留原表未写入`)
-  if(ai){
-   applyObject(invoiceSheet,row,invoiceDefs,ai.values,['code','number'])
-   if(!String(invoiceSheet.getCell(row,linesColumn).text||'').trim()&&ai.items.length)invoiceSheet.getCell(row,linesColumn).value=ai.items.length
-   const mapped=ai.items.map(item=>detailValues(item,detailDefs))
-   if(group.length){for(let i=0;i<group.length;i++)for(let j=0;j<detailDefs.length;j++)if((group[i][j]==null||String(group[i][j]).trim()==='')&&mapped[i][detailDefs[j].k]!==undefined&&mapped[i][detailDefs[j].k]!=='')group[i][j]=mapped[i][detailDefs[j].k]}
-   else{group.push(...mapped.map(values=>detailDefs.map(f=>values[f.k]??null)));detailsAdded+=mapped.length}
-   if(group.length===mapped.length&&group.length>0){for(let i=0;i<group.length;i++)for(let j=0;j<detailDefs.length;j++){const current=group[i][j];if(current==null||String(current).trim()==='')group[i][j]=mapped[i][detailDefs[j].k]??null}}
-   if(wasEmpty)invoicesAdded++;else invoicesMerged++
-  }
-  groups.set(row,group)
+  const touchedDetailRows=new Set<number>()
+ const numberColumnDetail=findCell(detailDefs,'invoiceNumber')
+ const existingByNumber=new Map<string,number[]>()
+ for(let row=2;row<=detailSheet.actualRowCount;row++)if(!rowBlank(detailSheet,row,detailDefs)){
+  const number=cellText(detailSheet,row,numberColumnDetail)
+  if(number)existingByNumber.set(number,[...(existingByNumber.get(number)||[]),row])
  }
- if(cursor!==existingDetailRows.length)throw Error('总表末尾存在未分配的物资明细行，请先整表预检并核对分组')
- const mergedDetails=activeRows.flatMap(row=>groups.get(row)||[])
- if(mergedDetails.length>5000)throw Error('发票物资明细超过 5000 行模板范围')
- for(let i=0;i<mergedDetails.length;i++)for(let j=0;j<detailDefs.length;j++)detailSheet.getCell(i+2,j+1).value=mergedDetails[i][j]??null
- for(let i=mergedDetails.length+2;i<=detailSheet.actualRowCount;i++)for(let j=1;j<=detailDefs.length;j++)if(detailSheet.getCell(i,j).value!=null)detailSheet.getCell(i,j).value=null
+ for(const [row,ai] of aiByRow){
+  const invoiceNo=String(ai.values.number||cellText(invoiceSheet,row,findCell(invoiceDefs,'number'))).trim()
+  if(!invoiceNo)throw Error(`AI 识别缺少发票号码，无法关联物资明细（发票行 ${row}）`)
+  const oldRows=existingByNumber.get(invoiceNo)||[]
+  if(oldRows.length&&oldRows.length!==ai.items.length)throw Error(`发票 ${invoiceNo} 已有 ${oldRows.length} 条物资明细，AI 识别为 ${ai.items.length} 条，已保留原表未写入`)
+   const wasEmpty=rowBlank(invoiceSheet,row,invoiceDefs)
+  applyObject(invoiceSheet,row,invoiceDefs,ai.values,['code','number'])
+   const mapped:Record<string,unknown>[] = ai.items.map(item=>({invoiceNumber:invoiceNo,...detailValues(item,detailDefs)}))
+  if(oldRows.length){
+    for(let i=0;i<oldRows.length;i++){touchedDetailRows.add(oldRows[i]);for(const f of detailDefs){const cell=detailSheet.getCell(oldRows[i],detailDefs.findIndex(x=>x.k===f.k)+1),value=mapped[i][f.k];if((cell.value==null||String(cell.text||'').trim()==='')&&value!==undefined&&value!=='')cell.value=value as Excel.CellValue}}
+  }else{
+   let target=2;while(target<=5001&&!rowBlank(detailSheet,target,detailDefs))target++
+    for(const values of mapped){if(target>5001)throw Error('发票物资明细超过 5000 行模板范围');for(let j=0;j<detailDefs.length;j++){const value=values[detailDefs[j].k];detailSheet.getCell(target,j+1).value=value===undefined||value===''?null:value as Excel.CellValue}touchedDetailRows.add(target);target++;detailsAdded++}
+  }
+   if(wasEmpty)invoicesAdded++;else invoicesMerged++
+ }
  await synchronizeWorkbookAttachments(root,c,w,scan,{existingOnly:true})
  const backup=await commitWorkbook(root,original,w,'AI识别导入前'),committed=await bookBytes(root),committedDigest=digest(committed)
  try{
@@ -260,7 +260,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
   if(!savedContract||!savedInvoice||!savedDetails)throw Error('复读文件缺少合同、发票或物资明细工作表')
   verifyRows(contractSheet,savedContract,contractRows,contractDefs,'合同信息')
   verifyRows(invoiceSheet,savedInvoice,activeRows,invoiceDefs,'发票信息')
-  verifyRows(detailSheet,savedDetails,Array.from({length:Math.max(existingDetailRows.length,mergedDetails.length)},(_,i)=>i+2),detailDefs,'发票物资明细')
+   verifyRows(detailSheet,savedDetails,[...touchedDetailRows],detailDefs,'发票物资明细')
  }catch(e:any){
   let recovery='未自动恢复'
   try{

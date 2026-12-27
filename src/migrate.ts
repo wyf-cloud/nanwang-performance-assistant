@@ -29,7 +29,7 @@ export async function migrated(w:Excel.Workbook,c:Config){
   rows.forEach((data,n)=>{for(const [name,v] of Object.entries(data)){
    if(v==null||v==='')continue
    const col=fs[i].findIndex(f=>f.n===name)
-   if(col<0){if(i===0&&name==='申报品类'&&v===selector.value)continue;throw Error(`请核对 ${tabs[i]} 未匹配的字段：${name}，原表已保留`)}
+   if(col<0){if(i===0&&name==='申报品类'&&v===selector.value)continue;if(i===1&&name==='发票物资明细')continue;throw Error(`请核对 ${tabs[i]} 未匹配的字段：${name}，原表已保留`)}
    if(fs[i][col].t!=='自动')s.getCell(n+2,col+1).value=v
   }})
  }
@@ -59,8 +59,7 @@ export async function migrated(w:Excel.Workbook,c:Config){
     const resolved=pathMatches.length?pathMatches:byBuyer.length?byBuyer:hs.length===1?hs:[]
     if(resolved.length!==1||resolved[0]!==matching[0])throw Error('旧表合同归属需要通过发票附件子目录区分，原表已保留')
    }
-   v.发票物资明细=group.length||null
-   ordered.push(...group.map(({发票号码,合同名称,...rest})=>rest))
+   ordered.push(...group.map(({合同名称,...rest})=>rest))
   }
   if(ms.some(m=>!seen.has(String(m.发票号码))))throw Error('旧表存在未匹配发票的明细，原表已保留')
   write(0,hs);write(1,vs);write(2,ordered)
@@ -88,7 +87,7 @@ export async function migrated(w:Excel.Workbook,c:Config){
   const stem=`${v.合同ID}/${v.发票ID}`,extra=['发票ID','合同ID','税额（元）','校验码','需名称变更证明','发票状态','开票年份']
   if(v.发票状态&&v.发票状态!==c.dictionaries.acceptedInvoiceState)throw Error('请先核对旧表发票状态：'+v.发票ID)
   legacyNotes.push([1,i+2,JSON.stringify(Object.fromEntries(extra.map(k=>[k,v[k]])))])
-  return {...omit(v,extra),发票物资明细:ms.filter(m=>m.发票ID===v.发票ID).length||null,发票附件:stem+'.*',查验结果截图:stem+'.*',销售方名称不一致证明材料:v.需名称变更证明===c.dictionaries.proofRequiredValue?stem+'/':''}
+  return {...omit(v,extra),发票附件:stem+'.*',查验结果截图:stem+'.*',销售方名称不一致证明材料:v.需名称变更证明===c.dictionaries.proofRequiredValue?stem+'/':''}
  }))
  write(2,vs.flatMap(v=>ms.filter(m=>m.发票ID===v.发票ID)).map(m=>{
   const v=bills.get(m.发票ID),t=tags.get(m.明细ID)

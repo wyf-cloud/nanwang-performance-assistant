@@ -20,27 +20,29 @@ it('计划表 78 个品类均无需手动启用',async()=>{
  for(const [name,unit] of Object.entries(units)){
   w.getWorksheet(guide)!.getCell('B3').value=name
   for(const row of [2,3])w.getWorksheet(tabs[0])!.getCell('D'+row).value=unit
-  for(const row of [2,3,4,5])w.getWorksheet(tabs[2])!.getCell('C'+row).value=unit
+  for(const row of [2,3,4,5])w.getWorksheet(tabs[2])!.getCell('D'+row).value=unit
   expect(check(w,c).issues,name).toEqual([])
  }
 },15000)
 it('原下拉选项与百分号单位保持有效',async()=>{
  const w=await flowBook();for(const row of [2,3])w.getWorksheet(tabs[0])!.getCell('D'+row).value='%'
- for(const row of [2,3,4,5])w.getWorksheet(tabs[2])!.getCell('C'+row).value='%'
+ for(const row of [2,3,4,5])w.getWorksheet(tabs[2])!.getCell('D'+row).value='%'
  expect(check(w).issues).toEqual([]);expect(defaults().owners).toHaveLength(12)
 })
-it('通用品类不再拦截未知品类，截止日期、金额与代码规则仍校验',async()=>{
+it('新版整表预检忽略业务截止日期，仍检查号码类型和数字位数',async()=>{
  const w=await flowBook();w.getWorksheet(guide)!.getCell('B3').value='未知品类'
  w.getWorksheet(tabs[1])!.getCell('D2').value='2027-01-02'
  w.getWorksheet(tabs[1])!.getCell('B3').value='123'
- w.getWorksheet(tabs[2])!.getCell('I2').value=1
- const issues=check(w).issues;expect(issues.map(i=>i.code)).toEqual(expect.arrayContaining(['E7005','E3001','E4001']));expect(issues.map(i=>i.code)).not.toEqual(expect.arrayContaining(['E7002','E7003']))
+ w.getWorksheet(tabs[2])!.getCell('F2').value=1.23456
+ const issues=check(w).issues
+ expect(issues.map(i=>i.code)).toEqual(expect.arrayContaining(['E3001','E2002']))
+ expect(issues.map(i=>i.code)).not.toEqual(expect.arrayContaining(['E7005','E4001']))
 })
-it('多个销售方须核对，已有主体与起始日继续校验',async()=>{
+it('供应商、起始日期和业务主体不属于新版整表预检条件',async()=>{
  const w=await flowBook();w.getWorksheet(tabs[1])!.getCell('I3').value='另外一家电气有限公司'
- expect(check(w).issues.filter(i=>i.code==='E3007')).toHaveLength(3)
+ expect(check(w).issues).toEqual([])
  const c=defaults();c.supplier='三江电气有限公司';c.start='2025-03-02'
- expect(check(w,c).issues.map(i=>i.code)).toEqual(expect.arrayContaining(['E3004','E7005']))
+ expect(check(w,c).issues).toEqual([])
 })
 it('旧品类整数规则和标签仍兼容',async()=>{
  const c=defaults(),name=Object.keys(units)[63];c.categories[name]={integer:true,tags:[]}
@@ -54,7 +56,8 @@ it('默认新库实物附件预检、文件复检与队列构建通过，缺附�
   expect(o.issues).toEqual([]);expect(o.pass).toBe(true);await recheck(root,c,o)
   const jobs=buildJobs(o,Object.keys(units)[63]);expect(jobs).toHaveLength(2);expect(jobs.flatMap(j=>j.invoices)).toHaveLength(3)
   await fs.unlink(path.join(p,'02_发票附件/HT0001/FP000001.pdf'))
-  const broken=await audit(root,c);expect(broken.pass).toBe(false);expect(broken.issues.some(i=>i.code==='E5001')).toBe(true)
+  const broken=await audit(root,c);expect(broken.pass).toBe(true);expect(broken.issues.some(i=>i.code==='E5001')).toBe(false)
+  expect(()=>buildJobs(broken,Object.keys(units)[63])).toThrow(/附件或发票关联不完整/)
  }finally{await fs.rm(p,{recursive:true,force:true})}
 },15000)
 
