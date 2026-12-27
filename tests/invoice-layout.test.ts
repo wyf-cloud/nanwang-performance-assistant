@@ -104,15 +104,20 @@ it('同项目同买方的多合同保持归属待核对，不会自动合并',as
  expect(result.issues.filter(x=>x.code==='E6002')).toHaveLength(3)
 })
 
-it('扁平合同 AI 按文件分别导入，相同项目内的两份合同分别保留且重复导入幂等',async()=>temp(async(_p,root)=>{
+it('同项目多份合同 AI 合并为一行，字段只取一个合同且附件全部保留',async()=>temp(async(_p,root)=>{
  await populate(root);const scan=await scanProjects(root)
  const records:Omit<Recognition,'document'>[]=[]
  const docs=scan.contracts
- for(const [i,document] of docs.entries())records.push({document,kind:'contract',status:'ready',matchedModels:['TARGET-A'],reason:'',extracted:{complete:true,contract:{head:{name:'合同'+i,owner:'业主'+i,ownerType:c.owners[0],signed:'2025-01-01',type:c.types[0],person:'联系人',phone:'010-12345678',note:''},items:[{model:'TARGET-A',qty:'1',unit:'台',totalYuan:'10000',note:''}]}}} as any)
- const first=await applyAIRecognitions(root,c,records as Recognition[],'TARGET-A');expect(first).toMatchObject({contractsAdded:2})
- const second=await applyAIRecognitions(root,c,records as Recognition[],'TARGET-A');expect(second).toMatchObject({contractsAdded:0,contractsMerged:2})
- const w=await load(await bookBytes(root)),sheet=w.getWorksheet(tabs[0])!
- expect([2,3].map(r=>sheet.getCell(r,col(0,'contractFile')).text).sort()).toEqual(docs.map(x=>x.path).sort())
+ for(const [i,document] of docs.entries())records.push({document,kind:'contract',status:'ready',matchedModels:['TARGET-A'],reason:'',extracted:{complete:true,contract:{head:{name:'合同'+i,owner:'业主'+i,ownerType:c.owners[0],signed:'2025-01-01',type:c.types[0],person:'联系人',phone:'010-12345678',note:''},items:[{model:'TARGET-A',qty:String(i+1),unit:'台',totalYuan:String((i+1)*10000),note:''}]}}} as any)
+ const first=await applyAIRecognitions(root,c,records as Recognition[],'TARGET-A');expect(first).toMatchObject({contractsAdded:1,contractsMerged:0})
+ const second=await applyAIRecognitions(root,c,records as Recognition[],'TARGET-A');expect(second).toMatchObject({contractsAdded:0,contractsMerged:1})
+ const w=await load(await bookBytes(root)),sheet=w.getWorksheet(tabs[0])!,contractFiles=sheet.getCell(2,col(0,'contractFile')).text
+ expect(sheet.getCell(2,col(0,'name')).text).toBe('合同0')
+ expect(sheet.getCell(2,col(0,'qty')).text).toBe('1')
+ expect(sheet.getCell(2,col(0,'total')).text).toBe('1')
+ expect(contractFiles.split(';').sort()).toEqual(docs.map(x=>x.path).sort())
+ expect(matchingFiles(docs.map(x=>x.path),0,{contractFile:contractFiles}).files.sort()).toEqual(docs.map(x=>x.path).sort())
+ expect(sheet.getCell(3,col(0,'name')).text).toBe('')
 }),30_000)
 
 it('真实 PDF 逐票目录经整表预检和附件复核通过，可构造完整草稿任务',async()=>temp(async(_p,root)=>{

@@ -23,8 +23,8 @@ const numeric=(raw:string,label:string)=>{
  if(!value||!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value))throw Error(`${label} 不是可核验的数字：${raw||'空白'}`)
  const d=new Decimal(value);if(!d.isFinite())throw Error(`${label} 不是有效数字`);return d
 }
-function scope(d:ImportDocument){return d.contractFolder?`${d.projectPath}/${d.contractFolder}`.replace(/^\//,'').toLocaleLowerCase('en-US'):pathKey(d.path)}
-function scopeFromPath(path:string){const parts=pathKey(path).split('/'),at=parts.lastIndexOf('01_合同附件');if(at>=0&&parts[at+1])return /^ht[0-9]{4,16}$/i.test(parts[at+1])?[...parts.slice(0,at),parts[at+1]].join('/'):parts.join('/');const index=parts.findIndex(x=>/^ht[0-9]{4,16}$/i.test(x));return index>=0?parts.slice(0,index+1).join('/'):''}
+function scope(d:ImportDocument){return pathKey(d.projectPath||scopeFromPath(d.path))}
+function scopeFromPath(path:string){const parts=pathKey(path).split('/'),at=parts.lastIndexOf('01_合同附件');if(at>=0)return parts.slice(0,at).join('/');const index=parts.findIndex(x=>/^ht[0-9]{4,16}$/i.test(x));return index>=0?parts.slice(0,index).join('/'):''}
 function cellText(sheet:Excel.Worksheet,row:number,col:number){return String(sheet.getCell(row,col).text||'').trim()}
 function rowBlank(sheet:Excel.Worksheet,row:number,defs:ReturnType<typeof fields>[number]){return defs.every((f,i)=>f.t==='自动'||!cellText(sheet,row,i+1))}
 function assign(sheet:Excel.Worksheet,row:number,defs:ReturnType<typeof fields>[number],key:string,value:unknown,text=false){
@@ -65,10 +65,8 @@ type ContractHeader={name:string;owner:string;ownerType:string;signed:string;typ
 type ContractNameChange={from:string;to:string}
 export type ContractNameOptions={autoRenameDuplicates?:boolean;duplicateNamePosition?:ContractNamePosition;expectedNameChanges?:ContractNameChange[]}
 function contractHeader(bundle:ContractBundle,c:Config,targets:string[]):ContractHeader{
- const source=bundle.recognitions.map(x=>{
-  if(x.contractReview?.confirmed)return confirmedContractValues(x,c,targets)||{}
-  return x.contractReview?.values||x.extracted?.contract?.head||{}
- })
+ const x=bundle.primary
+ const source=[x.contractReview?.confirmed?confirmedContractValues(x,c,targets)||{}:x.contractReview?.values||x.extracted?.contract?.head||{}]
  return {name:joinHead(source,'name'),owner:joinHead(source,'owner'),ownerType:joinHead(source,'ownerType'),signed:joinHead(source,'signed'),type:joinHead(source,'type'),person:joinHead(source,'person'),phone:joinHead(source,'phone'),note:joinHead(source,'note')}
 }
 function planContractNames(sheet:Excel.Worksheet,defs:ReturnType<typeof fields>[number],bundles:ContractBundle[],headers:ContractHeader[],options:ContractNameOptions){
@@ -111,15 +109,17 @@ export async function previewAIContractNames(root:Root,c:Config,records:ImportRe
 }
 type ImportDocument=Omit<ProjectDocument,'file'>
 type ImportRecognition=Omit<Recognition,'document'>&{document:ImportDocument}
-type ContractBundle={scope:string;documents:ImportDocument[];recognitions:ImportRecognition[];items:ContractItem[]}
+type ContractBundle={scope:string;documents:ImportDocument[];recognitions:ImportRecognition[];primary:ImportRecognition;items:ContractItem[]}
 function contractBundles(records:ImportRecognition[],targets:Set<string>,c:Config){
  const groups=new Map<string,ContractBundle>()
- for(const r of records.filter(x=>x.kind==='contract'&&isImportableRecognition(x))){
+ const selected=records.filter(x=>x.kind==='contract'&&isImportableRecognition(x)).sort((a,b)=>pathKey(a.document.path).localeCompare(pathKey(b.document.path),'zh-CN'))
+ for(const r of selected){
+  const key=scope(r.document),g=groups.get(key)
+  if(g){g.documents.push(r.document);g.recognitions.push(r);continue}
   const reviewed=r.contractReview?.confirmed?confirmedContractValues(r,c,[...targets]):undefined
   const draft=r.contractReview?.values
   const sourceItems=reviewed? [reviewedContractItem(reviewed)]:draft?[reviewedContractItem(draft)]:importContractItems(r,targets)
-  const key=scope(r.document),g=groups.get(key)||{scope:key,documents:[],recognitions:[],items:[]}
-  g.documents.push(r.document);g.recognitions.push(r);g.items.push(...sourceItems);groups.set(key,g)
+  groups.set(key,{scope:key,documents:[r.document],recognitions:[r],primary:r,items:sourceItems})
  }
  return [...groups.values()].map(g=>{
   const identity=new Set<string>(),deduped:ContractItem[]=[]
@@ -202,7 +202,7 @@ export async function applyAIRecognitions(root:Root,c:Config,records:ImportRecog
   const bundle=contracts[index]!,head=headers[index]!,row=namePlan.rows[index]!
   const aggregate=aggregateContract(bundle.items,targetSet)
   const values:Record<string,unknown>={...head,name:namePlan.names[index],...aggregate,note:generatedContractNote([head.note,aggregate.notes]),contractFile:contractPath(bundle.documents)}
-  if(contractDefs.some(f=>f.k==='cat')){const categories=bundle.recognitions.map(x=>x.contractReview?.confirmed?confirmedContractValues(x,c,targets)||{}:x.contractReview?.values||{});values.cat=joinHead(categories,'cat')||currentCategory}
+  if(contractDefs.some(f=>f.k==='cat')){const x=bundle.primary,categories=[x.contractReview?.confirmed?confirmedContractValues(x,c,targets)||{}:x.contractReview?.values||{}];values.cat=joinHead(categories,'cat')||currentCategory}
   const wasEmpty=rowBlank(contractSheet,row,contractDefs)
   applyObject(contractSheet,row,contractDefs,values)
   if(wasEmpty)contractsAdded++;else contractsMerged++
