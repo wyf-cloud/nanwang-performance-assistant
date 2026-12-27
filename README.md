@@ -13,6 +13,14 @@
 - 控制窗口会启动内置本机服务。使用期间可以最小化到任务栏，关闭窗口会结束由本窗口启动的服务。
 - 安装包适用于 Windows 10/11 x64，未做数字签名，采用手动覆盖安装更新。
 
+## 安装包管理
+
+- 当前唯一交付安装包为 `outputs/installer/v1.14.1/NanwangConnector-1.14.1-Setup-x64.exe`。
+- `outputs/installer` 目录只保留当前最新版本 `v1.14.1`，旧版本安装包和同版本重复副本在发布新版本后清除。
+- 交付前必须核对安装包文件头为 Windows `MZ`，并确认 `.sha256` 文件中的 SHA-256 与实际文件一致。
+- 当前 1.14.1 安装包 SHA-256 为 `24caead1a8a63d6eb3b35e1d9b8712997efb3c71e22c37c283bc58ff57da228b`。
+- 生成最新安装包使用 `npm run build:connector`，构建后使用 `node tools/connector/verify-payload.mjs --payload <payload目录>` 验证载荷。
+
 ### 1.11.7 已有修复（2026-12-22）
 
 - 修复发票内容框架消失后外层弹窗尚未结束时，下一张发票立即报“请关闭现有弹窗”的等待逻辑缺口。
