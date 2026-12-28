@@ -241,20 +241,39 @@ function restoreColor(cell:Excel.Cell,originalFont:unknown){
  const original=originalFont&&typeof originalFont==='object'?originalFont as Record<string,unknown>:{}
  if(Object.prototype.hasOwnProperty.call(original,'color'))current.color=cloneValue(original.color)
  else delete current.color
- cell.font=current as unknown as Excel.Font
+ cell.style={...cloneValue(cell.style),font:current as unknown as Excel.Font}
+}
+function removeNote(cell:Excel.Cell){
+ delete (cell as unknown as {_comment?:unknown})._comment
+ const value=(cell as unknown as {_value?:{model?:Record<string,unknown>}})._value
+ if(value?.model)delete value.model.comment
 }
 export async function updatePreflightAnnotations(buf:Uint8Array,issues:Issue[],previous:PreflightCellMark[]=[]){
  const w=await load(buf),marks:PreflightCellMark[]=[]
+ let changed=previous.length>0
  for(const mark of previous){
   const sheet=w.getWorksheet(mark.sheet);if(!sheet||!/^([A-Z]+)\d+$/.test(mark.cell))continue
   const cell=sheet.getCell(mark.cell)
   if(cell.font?.color?.argb?.toUpperCase()==='FFFF0000')restoreColor(cell,mark.originalFont)
   if(noteText(cell.note)===mark.appliedNote){
-   if(mark.originalNote==null){
-    delete (cell as unknown as {_comment?:unknown})._comment
-    const value=(cell as unknown as {_value?:{model?:Record<string,unknown>}})._value
-    if(value?.model)delete value.model.comment
-   }else cell.note=cloneValue(mark.originalNote) as Excel.Comment|string
+   if(mark.originalNote==null)removeNote(cell)
+   else cell.note=cloneValue(mark.originalNote) as Excel.Comment|string
+  }
+ }
+ // Clear stale marks from older builds or spreadsheet editors that kept the red font
+ // while dropping the local mark-state entry or cell note.
+ for(const name of tabs){
+  const sheet=w.getWorksheet(name);if(!sheet)continue
+  for(let row=2;row<=sheet.actualRowCount;row++)for(let col=1;col<=sheet.actualColumnCount;col++){
+   const cell=sheet.getCell(row,col)
+   if(cell.font?.color?.argb?.toUpperCase()==='FFFF0000'){
+    cell.style={...cloneValue(cell.style),font:{...cloneValue(cell.font||{}),color:{argb:'FF000000'}}}
+    changed=true
+   }
+   if(noteText(cell.note).startsWith('数据预检错误')){
+    removeNote(cell)
+    changed=true
+   }
   }
  }
  const grouped=new Map<string,{sheet:string,cell:string,issues:Issue[]}>()
@@ -267,12 +286,11 @@ export async function updatePreflightAnnotations(buf:Uint8Array,issues:Issue[],p
   const cell=w.getWorksheet(entry.sheet)!.getCell(entry.cell),originalFont=cloneValue(cell.font||{}),originalNote=cloneValue(cell.note)
   const reasons=[...new Set(entry.issues.map(x=>`${x.code} ${x.field}：${x.why}${x.expected?`（要求：${x.expected}）`:''}${x.fix?`。处理建议：${x.fix}`:''}`))]
   const appliedNote='数据预检错误\n'+reasons.join('\n')
-  cell.font={...(cell.font||{}),color:{argb:'FFFF0000'}}
+  cell.style={...cloneValue(cell.style),font:{...cloneValue(cell.font||{}),color:{argb:'FFFF0000'}}}
   cell.note=appliedNote
   marks.push({sheet:entry.sheet,cell:entry.cell,originalFont,originalNote,appliedNote})
+  changed=true
  }
- const changed=previous.length>0||marks.length>0
  return {bytes:changed?await output(w):buf,marks,changed}
 }
 export async function annotated(buf:Uint8Array,issues:Issue[]){return (await updatePreflightAnnotations(buf,issues)).bytes}
-

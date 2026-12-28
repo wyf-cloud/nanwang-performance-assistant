@@ -61,6 +61,27 @@ it('E2002 按底层数值精度检查，并解释单元格格式只影响显示'
  expect(issue?.fix).toContain('修正底层数值')
 })
 
+it('重新预检清除无标记记录的遗留红字和批注，只标记当前错误',async()=>{
+ const w=await valid(),invoice=w.getWorksheet(tabs[1])!,legacy=invoice.getCell('G2'),current=invoice.getCell('F3')
+ legacy.font={...(legacy.font||{}),color:{argb:'FFFF0000'}}
+ legacy.note='数据预检错误\n旧版本遗留批注'
+ current.value=5228.222;current.numFmt='#,##0.00'
+ const firstIssues=run(w).issues.filter(x=>x.cell==='F3')
+ const first=await updatePreflightAnnotations(await output(w),firstIssues)
+ let saved=await load(first.bytes)
+ expect(saved.getWorksheet(tabs[1])!.getCell('F3').font.color?.argb).toBe('FFFF0000')
+ expect(saved.getWorksheet(tabs[1])!.getCell('F3').note).toBeTruthy()
+ expect(saved.getWorksheet(tabs[1])!.getCell('G2').font.color?.argb).toBe('FF000000')
+ expect(saved.getWorksheet(tabs[1])!.getCell('G2').note).toBeUndefined()
+ saved.getWorksheet(tabs[1])!.getCell('F3').value=5228.22
+ const nextIssues=run(saved).issues.filter(x=>x.cell==='F3')
+ const second=await updatePreflightAnnotations(await output(saved),nextIssues,first.marks)
+ saved=await load(second.bytes)
+ expect(saved.getWorksheet(tabs[1])!.getCell('F3').font.color?.argb).toBe('FF000000')
+ expect(saved.getWorksheet(tabs[1])!.getCell('F3').note).toBeUndefined()
+ expect(saved.getWorksheet(tabs[1])!.getCell('G2').font.color?.argb).toBe('FF000000')
+})
+
 it('发票物资明细单价最多保留4位小数',async()=>{
  const w=await valid(),s=w.getWorksheet(tabs[2])!
  s.getCell('F2').value=45964.6017
