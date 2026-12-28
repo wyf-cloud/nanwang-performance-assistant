@@ -136,6 +136,12 @@ function dispatchDeviceLogin(argv){
 const ownsLock=app.requestSingleInstanceLock()
 if(!ownsLock) app.quit()
 else {
+  app.on('before-quit',()=>{
+    if(worker){
+      try{worker.kill()}catch{}
+      worker=null
+    }
+  })
   app.on('second-instance',(_event,argv)=>{showWindow();dispatchDeviceLogin(argv)})
   app.on('window-all-closed',()=>app.quit())
   app.whenReady().then(async()=>{
