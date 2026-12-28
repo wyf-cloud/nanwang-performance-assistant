@@ -395,6 +395,10 @@ function clickLike(element:HTMLElement){
  }
  element.click()
 }
+function doubleClickLike(element:HTMLElement){
+ const view=element.ownerDocument.defaultView||window
+ element.dispatchEvent(new view.MouseEvent('dblclick',{bubbles:true,cancelable:true,composed:true,view,button:0,buttons:0,detail:2}))
+}
 function tableActivationTargets(cell:HTMLElement){
  const candidates=[
   cell.querySelector<HTMLElement>(':scope > .table-empty'),
@@ -422,8 +426,21 @@ async function setTableCell(resolve:()=>HTMLElement|undefined,name:string,value:
    const current=resolve();if(current&&hasEditor(current)){cell=current;activated=true;break}
    if(current&&current!==lastCell)lastCell=current
    clickLike(target)
+   // Some C5 grid columns enter inline editing only after a double-click.
+   // Observe the single-click result first so a delayed editor is not toggled closed.
    try{
-    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格未进入编辑状态',Math.min(3500,remaining))
+    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格未进入编辑状态',Math.min(900,remaining))
+    activated=true
+    break
+   }catch(error){
+    lastCell=resolve()||lastCell
+    if(lastCell&&hasEditor(lastCell)){cell=lastCell;activated=true;break}
+   }
+   const afterClickRemaining=activationDeadline-Date.now()
+   if(afterClickRemaining<=0)break
+   doubleClickLike(target)
+   try{
+    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格双击后未进入编辑状态',Math.min(2600,afterClickRemaining))
     activated=true
     break
    }catch(error){

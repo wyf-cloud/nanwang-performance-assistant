@@ -293,6 +293,12 @@ describe('发票物资明细 C5 行编辑',()=>{
   expect(await send(fields,[material],'台')).toEqual({data:true})
   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
  })
+ it('平台单击无效、双击首列后进入编辑态时继续填写',async()=>{
+  const html=c5Page().replace("row.onclick=()=>setTimeout(()=>{", "row.ondblclick=()=>setTimeout(()=>{")
+  await c5Setup(html)
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
  it('服务名称单元格异步进入 contenteditable 编辑态后继续填写',async()=>{
   const oldMarkup=`edit.cells[i+2].innerHTML='<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
   const newMarkup=`edit.cells[i+2].innerHTML=key==='itemName'?'<div data-field="'+key+'"><div contenteditable="true"></div></div>':'<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
