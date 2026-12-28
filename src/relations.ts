@@ -4,9 +4,11 @@ import {Decimal} from 'decimal.js'
 
 const normalizedPath=(path:string)=>{let value=path.trim().replaceAll('\\','/');while(value.startsWith('./'))value=value.slice(2);return value.split('/').filter(Boolean)}
 function projectRef(path:string,category:number){
- const parts=normalizedPath(path),at=parts.lastIndexOf(dirs[category]),ht=parts[at+1]||''
- if(at<0||!/^HT[0-9]{4,16}$/i.test(ht))return ''
- return (parts.slice(0,at).join('/')||'@root')+'/'+ht.toUpperCase()
+ for(const ref of path.split(/[;；]/)){
+  const parts=normalizedPath(ref),at=parts.lastIndexOf(dirs[category]),ht=parts[at+1]||''
+  if(at>=0&&/^HT[0-9]{4,16}$/i.test(ht))return (parts.slice(0,at).join('/')||'@root')+'/'+ht.toUpperCase()
+ }
+ return ''
 }
 function projectScope(path:string,category:number){for(const ref of path.split(/[;；]/)){const parts=normalizedPath(ref),at=parts.lastIndexOf(dirs[category]);if(at>=0)return parts.slice(0,at).join('/').toLocaleLowerCase('en-US')}return null}
 function contractFolder(path:string){const parts=normalizedPath(path);return parts.find(p=>/^HT[0-9]{4,16}$/i.test(p))?.toUpperCase()||''}
