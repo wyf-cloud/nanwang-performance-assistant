@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest'
 import {sampleRows,sampleConfig,tabs,blank,units,fields} from '../src/model'
-import {load,output,template,report,log,annotated} from '../src/excel'
+import {load,output,template,report,log,annotated,updatePreflightAnnotations} from '../src/excel'
 import {validate} from '../src/check'
 import {inspect,saveAudit} from '../src/library'
 import Excel from 'exceljs'
@@ -64,6 +64,52 @@ it('新版模板保留发票号码关联列并移除旧发票物资明细列',as
  expect(w.getWorksheet(tabs[1])!.getCell('J1').text.replace(/^\*/, '')).toBe('发票附件')
 })
 
+it('数字字段归一化数值样式文本，并尊重显式文本和日期格式',async()=>{
+ const w=await valid(),h=w.getWorksheet(tabs[0])!
+ h.getCell('C2').value='37';h.getCell('C2').numFmt='General'
+ expect(run(w).issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(false)
+ h.getCell('C2').numFmt='@'
+ expect(run(w).issues).toContainEqual(expect.objectContaining({cell:'C2',code:'E1010',actual:'文本',expected:'数值'}))
+ h.getCell('C2').numFmt='yyyy-mm-dd'
+ expect(run(w).issues).toContainEqual(expect.objectContaining({cell:'C2',code:'E1010',actual:'文本'}))
+})
+
+it('预检标注先清理旧单元格，再只标记本次错误',async()=>{
+ const w=await valid(),h=w.getWorksheet(tabs[0])!,cell=h.getCell('C2')
+ cell.value='三十七';cell.note='人工原批注';cell.font={...(cell.font||{}),color:{argb:'FF000000'}}
+ const originalFont=JSON.parse(JSON.stringify(cell.font)),firstIssues=run(w).issues.filter(x=>x.cell==='C2')
+ const first=await updatePreflightAnnotations(await output(w),firstIssues)
+ expect(first.marks).toHaveLength(1)
+ let saved=await load(first.bytes),marked=saved.getWorksheet(tabs[0])!.getCell('C2')
+ expect(marked.font.color?.argb).toBe('FFFF0000');expect(String(marked.note)).toContain(firstIssues[0].why)
+ marked.value='37';saved.getWorksheet(tabs[0])!.getCell('E2').value='金额不明'
+ const newIssues=run(saved).issues.filter(x=>x.cell==='E2')
+ const second=await updatePreflightAnnotations(await output(saved),newIssues,first.marks)
+ saved=await load(second.bytes)
+ const restored=saved.getWorksheet(tabs[0])!.getCell('C2'),newMark=saved.getWorksheet(tabs[0])!.getCell('E2')
+ expect(restored.font).toEqual(originalFont);expect(restored.note).toBe('人工原批注')
+ expect(newMark.font.color?.argb).toBe('FFFF0000');expect(String(newMark.note)).toContain(newIssues[0].why)
+ expect(second.marks.map(x=>x.cell)).toEqual(['E2'])
+})
+
+it('数字字段依据公式结果识别数值和错误值',async()=>{
+ const w=await valid(),cell=w.getWorksheet(tabs[0])!.getCell('C2')
+ cell.value={formula:'1+36',result:37}
+ expect(run(w).issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(false)
+ cell.value={formula:'1+36',result:'37'}
+ expect(run(w).issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(false)
+ cell.value={formula:'1/0',result:{error:'#DIV/0!'}} as any
+ expect(run(w).issues).toContainEqual(expect.objectContaining({cell:'C2',code:'E1010',actual:'公式错误或非预期公式'}))
+})
+
+it('税率的数字文本和百分比文本均检查最多两位小数',async()=>{
+ const w=await valid(),rate=w.getWorksheet(tabs[2])!.getCell('H2')
+ rate.value='0.13';expect(run(w).issues.some(x=>x.cell==='H2'&&x.code==='E2002')).toBe(false)
+ rate.value='0.123';expect(run(w).issues).toContainEqual(expect.objectContaining({cell:'H2',code:'E2002',expected:'2位小数'}))
+ rate.value='13%';expect(run(w).issues.some(x=>x.cell==='H2'&&x.code==='E2002')).toBe(false)
+ rate.value='13.123%';expect(run(w).issues).toContainEqual(expect.objectContaining({cell:'H2',code:'E2002',expected:'2位小数'}))
+})
+
 it('数字字段不接受混合文本、范围值或空值',async()=>{
  const w=await valid(),s=w.getWorksheet(tabs[0])!
  for(const v of ['二十','20面','20A','20-30','1,200台','1e2','--']){
@@ -79,7 +125,8 @@ it('重复合同、重复发票号码、公式和隐藏行均能定位',async()=
  w.getWorksheet(tabs[1])!.getCell('C4').value='00000000000000000001'
  w.getWorksheet(tabs[0])!.getCell('A3').value=w.getWorksheet(tabs[0])!.getCell('A2').text
  const o=run(w)
- expect(o.issues.map(x=>x.code)).toEqual(expect.arrayContaining(['E1010','E6001','E6008']))
+ expect(o.issues.map(x=>x.code)).toEqual(expect.arrayContaining(['E6001','E6008']))
+ expect(o.issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(false)
 })
 
 it('网页字段和新版列顺序保持一致',async()=>{

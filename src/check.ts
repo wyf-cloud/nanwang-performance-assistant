@@ -98,6 +98,10 @@ export function validate(w:Excel.Workbook,c:Config,o:Result){
     if(f.t==='条数'&&n&&(!n.isInteger()||n.lt(1)||n.gt(5000)))err(r,f.k,'明细条数应为 1 至 5000 的正整数','填写本张发票实际明细条数','E2001','正整数')
     else if(n&&precision!==null&&n.dp()>precision)err(r,f.k,f.n+'最多保留'+precision+'位小数','请按字段要求填写，最多保留'+precision+'位小数',f.t==='数量'?'E2001':'E2002',precision+'位小数')
    }
+   if(f.t==='税率'&&actual==='文本'&&/^\d+(?:\.\d+)?%$/.test(value)){
+    const n=decimalValue(value.slice(0,-1)),precision=decimalPlaces(f,r,c,selectedCategory)
+    if(n&&precision!==null&&n.dp()>precision)err(r,f.k,f.n+'最多保留'+precision+'位小数','请按字段要求填写，最多保留'+precision+'位小数','E2002',precision+'位小数')
+   }
    if(f.t==='号码'&&actual==='文本'){
     const rules=c.dictionaries
     const allowed=f.k==='code'?rules.invoiceCodeLengths:f.k==='number'&&rules.invoiceTypes.includes(r.d.invoiceType)?rules.invoiceNumberLengths[r.d.invoiceType]||[]:[]

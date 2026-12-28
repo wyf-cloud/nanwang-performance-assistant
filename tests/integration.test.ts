@@ -1,6 +1,6 @@
 import {it,expect} from 'vitest'
 import {buildJobs,execute,type Port,type Job} from '../src/jobs'
-import {init,prepare,example as createExample,inspect,audit,bookBytes,saveAudit,recheck,write,hash,configKey} from '../src/library'
+import {init,prepare,example as createExample,inspect,audit,bookBytes,saveAudit,recheck,write,replace,hash,digest,configKey} from '../src/library'
 import {template,output,load,readRows} from '../src/excel'
 import {local} from '../tools/local'
 import {sampleRows,sampleConfig,guideOwner,tabs,units,title,demo,blank,dirs} from '../src/model'
@@ -19,6 +19,54 @@ it('资料库、真实PDF解析、防覆盖、增量建目录、复检、两品�
  expect(jobs[0].invoices[0].fields).not.toHaveProperty('发票代码');expect(jobs[0].invoices[1].fields).toMatchObject({'发票代码':'0000000002','发票号码':'00000002'})
  const written=new Set(),seen=new Set();let name='',paused=false,created=0;const fake:Port={guard(){if(paused)throw Error('paused')},async call(op,d){if(op==='lookup'){name=d.name;return written.has(name)}if(op==='contract'){created++;written.add(name)}if(op==='findInvoice')return seen.has(name);if(op==='confirmInvoice'){seen.add(name);paused=true}if(op==='verifyInvoice')expect(seen.has(name)).toBe(true)},async record(){},async navigate(op){if(op==='save')written.add(name)},async files(){return {}}};await expect(execute(fake,jobs.slice(0,1))).rejects.toThrow(/paused/);paused=false;await execute(fake,jobs.slice(0,1));expect(created).toBe(1)
  await fs.writeFile(path.join(p,dirs[0],'HT0001','合同.pdf'),await pdf(8));await expect(recheck(root,c,out)).rejects.toThrow(/改变/);await fs.writeFile(path.join(p,dirs[0],'HT0001','合同.pdf'),'fake PDF');const invalid=await audit(root,c);expect(invalid.pass).toBe(true);expect(invalid.issues.some(x=>x.code==='E5003')).toBe(false)
+},20000)
+
+it('重新预检恢复旧标注并只把当前错误写回总表',async()=>{
+ const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-preflight-mark-')),root=local(p),c=sampleConfig()
+ await init(root,c)
+ let w=await load(await bookBytes(root));const cell=w.getWorksheet(tabs[0])!.getCell('C2')
+ cell.value='三十七';cell.note='原有人工批注';cell.font={...(cell.font||{}),color:{argb:'FF000000'}}
+ const originalFont=JSON.parse(JSON.stringify(cell.font)),originalE2Font=JSON.parse(JSON.stringify(w.getWorksheet(tabs[0])!.getCell('E2').font))
+ await replace(root,title,await output(w))
+ const first=await audit(root,c)
+ expect(first.issues).toContainEqual(expect.objectContaining({cell:'C2',code:'E1010'}))
+ expect(digest(await bookBytes(root))).toBe(first.hash)
+ w=await load(await bookBytes(root));const marked=w.getWorksheet(tabs[0])!.getCell('C2')
+ expect(marked.font.color?.argb).toBe('FFFF0000');expect(String(marked.note)).toContain('单元格数据类型与字段要求不一致')
+ expect(marked.value).toBe('三十七')
+ marked.value='37';w.getWorksheet(tabs[0])!.getCell('E2').value='金额不明';await replace(root,title,await output(w))
+ const second=await audit(root,c)
+ expect(second.issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(false)
+ expect(second.issues).toContainEqual(expect.objectContaining({cell:'E2',code:'E1010'}))
+ w=await load(await bookBytes(root));const restored=w.getWorksheet(tabs[0])!.getCell('C2'),newMark=w.getWorksheet(tabs[0])!.getCell('E2')
+ expect(restored.font).toEqual(originalFont);expect(restored.note).toBe('原有人工批注')
+ expect(newMark.font.color?.argb).toBe('FFFF0000');expect(String(newMark.note)).toContain('合同金额')
+ newMark.value=1.23;restored.value='三十七';await replace(root,title,await output(w))
+ const third=await audit(root,c)
+ expect(third.issues.some(x=>x.cell==='C2'&&x.code==='E1010')).toBe(true)
+ expect(third.issues.some(x=>x.cell==='E2'&&x.code==='E1010')).toBe(false)
+ w=await load(await bookBytes(root));const remarked=w.getWorksheet(tabs[0])!.getCell('C2'),e2=w.getWorksheet(tabs[0])!.getCell('E2')
+ expect(remarked.font.color?.argb).toBe('FFFF0000');expect(String(remarked.note).match(/数据预检错误/g)).toHaveLength(1)
+ expect(e2.note).toBeUndefined();expect(e2.font).toEqual(originalE2Font)
+},20000)
+
+it('总表在预检期间发生变化时停止标注写回',async()=>{
+ const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-preflight-race-')),root=local(p),c=sampleConfig()
+ await init(root,c)
+ let w=await load(await bookBytes(root));w.getWorksheet(tabs[0])!.getCell('C2').value='三十七';await replace(root,title,await output(w))
+ const changed=await load(await bookBytes(root));changed.getWorksheet(tabs[0])!.getCell('A2').value='预检期间修改';const changedBytes=await output(changed)
+ const getFileHandle=root.getFileHandle.bind(root);let workbookReads=0
+ ;(root as any).getFileHandle=async(name:string,options?:any)=>{
+  const handle=await getFileHandle(name,options)
+  if(name===title&&!options?.create){workbookReads++;if(workbookReads>=2)return {...handle,async getFile(){return new File([changedBytes],name)}}}
+  return handle
+ }
+ const out=await audit(root,c)
+ expect(out.issues).toContainEqual(expect.objectContaining({code:'E9001'}))
+ expect(out.issues.some(x=>x.why.includes('总表在编辑期间发生变化'))).toBe(true)
+ ;(root as any).getFileHandle=getFileHandle
+ w=await load(await bookBytes(root));expect(w.getWorksheet(tabs[0])!.getCell('A2').value).not.toBe('预检期间修改')
+ expect(w.getWorksheet(tabs[0])!.getCell('C2').note).toBeUndefined()
 },20000)
 
 it('工作台迁移模板及生成样例保留旧数据、更新下拉且不覆盖原件',async()=>{
@@ -63,4 +111,3 @@ it('在本地临时父目录中新建中文资料库，核对实际落盘内容�
  expect(original.equals(await fs.readFile(path.join(folder,title)))).toBe(true)
  expect(sample.equals(await fs.readFile(path.join(folder,demo,'业绩申报总表示例.xlsx')))).toBe(true)
 },20000)
-

@@ -4,7 +4,7 @@ import {sha256} from '@noble/hashes/sha2.js'
 import {bytesToHex} from '@noble/hashes/utils.js'
 import {PDFDocument} from 'pdf-lib'
 import {dirs,guide,dict,now,ruleVersion,version,tabs,addError,blank,title,stamp,mask,idOK,demo,projectDataDir,normalizeConfig,fields,projectDirs,invoiceDirs,invoiceFolder,sampleAttachmentPath,type Row,type Result,type Config,type Attachment} from './model'
-import {template,output,load,readRows,verifyHeader,report,log,annotated,migrated,grid} from './excel'
+import {template,output,load,readRows,verifyHeader,report,log,annotated,updatePreflightAnnotations,type PreflightCellMark,migrated,grid} from './excel'
 import {validate} from './check'
 import {storageError} from './directories'
 import {scanProjects} from './project'
@@ -148,8 +148,37 @@ export async function inspect(o:Result,files:Map<string,File>,onProgress=(s:stri
  for(const p of files.keys())if(!used.has(p))addError(o,'附件已存在但尚未关联总表：'+p,'在资料工作台点击“同步总表附件路径”，再核对项目和发票归属；无关文件移出正式目录','E5005','附件目录')
  o.attachments.sort((a,b)=>a.path.localeCompare(b.path))}
 export const configKey=(c:Config)=>digest(ruleVersion+JSON.stringify(normalizeConfig(c)))
-export async function audit(root:Root,c:Config,onProgress=(s:string)=>{}){const o=blank();try{c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并检查数据类型、重复记录和字典选项值');const b=await bookBytes(root);o.hash=digest(b);validate(await load(b),c,o);onProgress('记录附件指纹');await inspect(o,await index(root),onProgress, false)}catch(e:any){addError(o,'检查未完成：'+e.message,'检查目录权限、总表名称和文件格式','E9001')}
- o.pass=!o.issues.some(x=>x.level!=='WARNING');return o}
+const preflightMarkState=checkDir+'/.preflight-cell-marks.json'
+async function readPreflightMarks(root:Root):Promise<PreflightCellMark[]>{
+ try{const text=await (await file(root,preflightMarkState)).text(),value=JSON.parse(text);if(!Array.isArray(value))throw Error('预检标注状态文件格式无效');return value}
+ catch(e:any){if(e.name==='NotFoundError')return [];throw e}
+}
+async function savePreflightMarks(root:Root,marks:PreflightCellMark[]){
+ const data=JSON.stringify(marks)
+ try{await file(root,preflightMarkState);await replace(root,preflightMarkState,data)}
+ catch(e:any){if(e.name!=='NotFoundError')throw e;await write(root,preflightMarkState,data)}
+}
+export async function audit(root:Root,c:Config,onProgress=(s:string)=>{}){
+ const o=blank()
+ try{
+  c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并检查数据类型、重复记录和字典选项值')
+  const original=await bookBytes(root),previous=await readPreflightMarks(root)
+  validate(await load(original),c,o)
+  onProgress('记录附件指纹');await inspect(o,await index(root),onProgress,false)
+  const marked=await updatePreflightAnnotations(original,o.issues,previous)
+  if(marked.changed){
+   const markedBook=await load(marked.bytes)
+   await commitWorkbook(root,original,markedBook,'整表预检标注前')
+   try{await savePreflightMarks(root,marked.marks)}
+   catch(e){
+    try{if(digest(await bookBytes(root))===digest(marked.bytes))await replace(root,title,original)}catch{}
+    throw e
+   }
+   o.hash=digest(await bookBytes(root))
+  }else o.hash=digest(original)
+ }catch(e:any){addError(o,'检查未完成：'+e.message,'检查目录权限、总表名称和文件格式','E9001')}
+ o.pass=!o.issues.some(x=>x.level!=='WARNING');return o
+}
 export async function recheck(root:Root,c:Config,o:Result){if(!o.pass||o.config!==configKey(c)||digest(await bookBytes(root))!==o.hash)throw Error('总表或规则已变化，请重新执行整表检查');const files=await index(root);for(const a of o.attachments){const f=files.get(a.path);if(!f||f.size!==a.size||await hash(f)!==a.hash)throw Error('附件已改变，请重新检查：'+a.path)}}
 export async function saveAudit(root:Root,o:Result){try{await write(root,reportDir+'/'+o.id+'.xlsx',await report(o));await write(root,checkDir+'/'+o.id+'.log',log(o))}catch(e:any){o.pass=false;addError(o,'日志或报告写入失败：'+e.message,'检查文件夹写入权限和剩余空间，重新校验','E9002');try{await write(root,logs+'/系统异常日志/'+o.id+'.log',log(o))}catch{/** UI keeps local fallback */}}}
 export async function mark(root:Root,o:Result){const b=await bookBytes(root);if(digest(b)!==o.hash)throw Error('工作簿已变化，请先重新检查');await write(root,reportDir+'/标注副本_'+stamp()+'.xlsx',await annotated(b,o.issues))}

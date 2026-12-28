@@ -33,7 +33,8 @@ it('整表预检报告数据类型异常，但保留字典值匹配',async()=>{
  m.getCell('G2').value=-1
  const out=blank();validate(w,cfg,out)
  expect(out.issues.every(x=>['E1010','E3001'].includes(x.code))).toBe(true)
- expect(out.issues.map(x=>x.cell)).toEqual(expect.arrayContaining(['C2','E2']))
+ expect(out.issues.map(x=>x.cell)).toContain('C2')
+ expect(out.issues.some(x=>x.cell==='E2')).toBe(false)
  expect(out.issues.map(x=>x.cell)).not.toEqual(expect.arrayContaining(['A1','D2','I2','G2']))
 })
 

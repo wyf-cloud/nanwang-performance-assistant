@@ -175,17 +175,48 @@ export function verifyHeader(w:Excel.Workbook,config:Config,out:Result,reportPro
  })
  return fs
 }
-export function readRows(w:Excel.Workbook,config:Config,out:Result,options:{typeOnly?:boolean}={}){const typeOnly=options.typeOnly===true,fs=verifyHeader(w,config,out,!typeOnly)
- fs.forEach((ff,i)=>{const s=w.getWorksheet(tabs[i]);if(!s)return
- s.eachRow((r,n)=>{if(n===1)return;const row:Row={s:i,r:n,d:{},types:{}};let used=false
- ff.forEach((f,j)=>{const x=r.getCell(j+1),v=x.value;let value='',type='空白'
- if(x.type===Excel.ValueType.Formula){if(f.t==='自动'&&x.formula===auto(f.k,n)&&!(x.result&&typeof x.result==='object'&&'error' in x.result)){type='自动';value=x.result==null?'':String(x.result)}else{type='公式错误或非预期公式';value='[公式]'}}
- else if(v instanceof Date){type='日期';value=Number.isFinite(v.valueOf())&&v.valueOf()%86400000===0?v.toISOString().slice(0,10):'无效日期或含时间'}
- else if(typeof v==='number'){type='数值';value=String(v)}else if(typeof v==='string'){value=v;type='文本'}else if(v!=null){type='非法类型';value=x.text||'[异常值]'}
- if(type!=='自动'&&(value!==''||type==='非法类型'))used=true;row.d[f.k]=value;row.types[f.k]=type})
- if(r.cellCount>ff.length)r.eachCell((x,j)=>{if(!typeOnly&&j>ff.length&&x.value!=null)addError(out,'未知列中含数据','请将数据移至对应字段','E1003',s.name,x.address)})
- if(used){row.s=[0,2,3][i];out.rows[row.s].push(row);if(!typeOnly&&r.hidden){addError(out,'存在隐藏或被筛选的数据行','取消隐藏并清除筛选后核对本行','E1011',s.name,'A'+n);Object.assign(out.issues.at(-1)!,{r:n,col:1,field:ff[0].n,context:Object.fromEntries(['ht','yj','fp','mx'].filter(k=>row.d[k]).map(k=>[k,row.d[k]]))})}}
- })});
+const numericFieldTypes=new Set(['金额','税额','数量','单价','税率'])
+function numericTextCell(value:string,numFmt:string|undefined){
+ if(!value||value.trim()!==value||numFmt==='@')return false
+ const format=(numFmt||'General').replace(/"(?:""|[^"])*"/g,'').replace(/\\./g,'').replace(/\[[^\]]*\]/g,'')
+ if(/[ymdhs]/i.test(format))return false
+ return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)
+}
+export function readRows(w:Excel.Workbook,config:Config,out:Result,options:{typeOnly?:boolean}={}){
+ const typeOnly=options.typeOnly===true,fs=verifyHeader(w,config,out,!typeOnly)
+ fs.forEach((ff,i)=>{
+  const s=w.getWorksheet(tabs[i]);if(!s)return
+  s.eachRow((r,n)=>{
+   if(n===1)return
+   const row:Row={s:i,r:n,d:{},types:{}};let used=false
+   ff.forEach((f,j)=>{
+    const x=r.getCell(j+1),v=x.value;let value='',type='空白'
+    if(x.type===Excel.ValueType.Formula){
+     const result=x.result
+     if(f.t==='自动'&&x.formula===auto(f.k,n)&&!(result&&typeof result==='object'&&'error' in result)){type='自动';value=result==null?'':String(result)}
+     else if(numericFieldTypes.has(f.t)&&typeof result==='number'&&Number.isFinite(result)){type='数值';value=String(result)}
+     else if(numericFieldTypes.has(f.t)&&typeof result==='string'&&numericTextCell(result,x.numFmt)){type='数值';value=result}
+     else if(f.t==='税率'&&typeof result==='string'&&/^\d+(?:\.\d+)?%$/.test(result)){type='文本';value=result}
+     else{type='公式错误或非预期公式';value='[公式]'}
+    }else if(v instanceof Date){
+     type='日期';value=Number.isFinite(v.valueOf())&&v.valueOf()%86400000===0?v.toISOString().slice(0,10):'无效日期或含时间'
+    }else if(x.type===Excel.ValueType.Number&&typeof v==='number'&&Number.isFinite(v)){
+     type='数值';value=String(v)
+    }else if(typeof v==='string'){
+     value=v;type=numericFieldTypes.has(f.t)&&numericTextCell(v,x.numFmt)?'数值':'文本'
+    }else if(v!=null){
+     type='非法类型';value=x.text||'[异常值]'
+    }
+    if(type!=='自动'&&(value!==''||type==='非法类型'))used=true
+    row.d[f.k]=value;row.types[f.k]=type
+   })
+   if(r.cellCount>ff.length)r.eachCell((x,j)=>{if(!typeOnly&&j>ff.length&&x.value!=null)addError(out,'未知列中含数据','请将数据移至对应字段','E1003',s.name,x.address)})
+   if(used){
+    row.s=[0,2,3][i];out.rows[row.s].push(row)
+    if(!typeOnly&&r.hidden){addError(out,'存在隐藏或被筛选的数据行','取消隐藏并清除筛选后核对本行','E1011',s.name,'A'+n);Object.assign(out.issues.at(-1)!,{r:n,col:1,field:ff[0].n,context:Object.fromEntries(['ht','yj','fp','mx'].filter(k=>row.d[k]).map(k=>[k,row.d[k]]))})}
+   }
+  })
+ })
  normalizeRows(w,config,out,!typeOnly)
  return [fs[0],fs[0],fs[1],fs[2],fs[2]]
 }
@@ -198,5 +229,50 @@ export function log(o:Result){return '\uFEFF南网业绩助手  /  数据校验�
 export function report(o:Result){const w=new Excel.Workbook(),s=grid(w,'检查结果汇总',['检查项目','结果']);s.getColumn(1).width=25;s.getColumn(2).width=64;summary(o).forEach(a=>{const r=s.addRow(a);label(r.getCell(1),pale,navy)})
  const sheets=['字段错误明细','业务逻辑错误','附件检查结果','待核实及警告'].map(n=>{const sh=grid(w,n,columns);[9,13,14,16,17,18].forEach(i=>sh.getColumn(i).width=i>15?50:30);return sh})
  o.issues.forEach(x=>{const sh=sheets[x.level!=='ERROR'?3:x.code.startsWith('E5')?2:/^E[467]/.test(x.code)?1:0];const r=sh.addRow(issueValues(x));r.height=45;r.eachCell(v=>label(v,x.level==='ERROR'?'FFF0EE':x.level==='REVIEW'?'FFE6CF':'FFFADE',navy,false))});return output(w)}
-export async function annotated(buf:Uint8Array,issues:Issue[]){const w=await load(buf);const seen=new Set<string>();for(const x of issues){if(!/^[A-Z]+\d+$/.test(x.cell))continue;const s=w.getWorksheet(x.sheet);if(!s)continue;const v=s.getCell(x.cell),k=x.sheet+x.cell;v.fill=fill(x.level==='ERROR'?'FFADAB':'FFDC89');v.note=(seen.has(k)?v.note+'\n':'')+x.why+'：'+x.fix;seen.add(k)}return output(w)}
+export type PreflightCellMark={sheet:string,cell:string,originalFont:unknown,originalNote:unknown,appliedNote:string}
+function cloneValue<T>(value:T):T{return value==null?value:JSON.parse(JSON.stringify(value)) as T}
+function noteText(note:unknown):string{
+ if(typeof note==='string')return note
+ if(note&&typeof note==='object'&&'texts' in note&&Array.isArray((note as {texts:unknown[]}).texts))return (note as {texts:Array<{text?:string}>}).texts.map(item=>item.text||'').join('')
+ return note==null?'':JSON.stringify(note)
+}
+function restoreColor(cell:Excel.Cell,originalFont:unknown){
+ const current=cloneValue(cell.font||{}) as Record<string,unknown>
+ const original=originalFont&&typeof originalFont==='object'?originalFont as Record<string,unknown>:{}
+ if(Object.prototype.hasOwnProperty.call(original,'color'))current.color=cloneValue(original.color)
+ else delete current.color
+ cell.font=current as unknown as Excel.Font
+}
+export async function updatePreflightAnnotations(buf:Uint8Array,issues:Issue[],previous:PreflightCellMark[]=[]){
+ const w=await load(buf),marks:PreflightCellMark[]=[]
+ for(const mark of previous){
+  const sheet=w.getWorksheet(mark.sheet);if(!sheet||!/^([A-Z]+)\d+$/.test(mark.cell))continue
+  const cell=sheet.getCell(mark.cell)
+  if(cell.font?.color?.argb?.toUpperCase()==='FFFF0000')restoreColor(cell,mark.originalFont)
+  if(noteText(cell.note)===mark.appliedNote){
+   if(mark.originalNote==null){
+    delete (cell as unknown as {_comment?:unknown})._comment
+    const value=(cell as unknown as {_value?:{model?:Record<string,unknown>}})._value
+    if(value?.model)delete value.model.comment
+   }else cell.note=cloneValue(mark.originalNote) as Excel.Comment|string
+  }
+ }
+ const grouped=new Map<string,{sheet:string,cell:string,issues:Issue[]}>()
+ for(const issue of issues){
+  if(issue.level!=='ERROR'||!/^([A-Z]+)\d+$/.test(issue.cell)||!w.getWorksheet(issue.sheet))continue
+  const key=issue.sheet+'!'+issue.cell,entry=grouped.get(key)||{sheet:issue.sheet,cell:issue.cell,issues:[]}
+  entry.issues.push(issue);grouped.set(key,entry)
+ }
+ for(const entry of grouped.values()){
+  const cell=w.getWorksheet(entry.sheet)!.getCell(entry.cell),originalFont=cloneValue(cell.font||{}),originalNote=cloneValue(cell.note)
+  const reasons=[...new Set(entry.issues.map(x=>`${x.code} ${x.field}：${x.why}${x.expected?`（要求：${x.expected}）`:''}${x.fix?`。处理建议：${x.fix}`:''}`))]
+  const appliedNote='数据预检错误\n'+reasons.join('\n')
+  cell.font={...(cell.font||{}),color:{argb:'FFFF0000'}}
+  cell.note=appliedNote
+  marks.push({sheet:entry.sheet,cell:entry.cell,originalFont,originalNote,appliedNote})
+ }
+ const changed=previous.length>0||marks.length>0
+ return {bytes:changed?await output(w):buf,marks,changed}
+}
+export async function annotated(buf:Uint8Array,issues:Issue[]){return (await updatePreflightAnnotations(buf,issues)).bytes}
 
