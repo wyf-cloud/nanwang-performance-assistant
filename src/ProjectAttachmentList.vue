@@ -4,6 +4,7 @@ import {Search,X,ChevronDown,ChevronRight,FileText,FolderOpen,FolderTree} from '
 import type {ProjectScan,ProjectDocument} from './project'
 import {attachmentTypes,filterAttachmentDocuments,selectAttachmentDocument,selectAttachmentPage} from './attachment-list'
 import {buildFileTree,flattenFileTree} from './file-tree'
+import FolderTreeActions from './FolderTreeActions.vue'
 
 const props=defineProps<{scan:ProjectScan;disabled?:boolean}>()
 const selectedPaths=defineModel<string[]>('selectedPaths',{required:true})
@@ -32,7 +33,11 @@ watch(()=>props.scan,()=>{query.value='';project.value='*';type.value='';collaps
    <select v-model="project" aria-label="筛选所属项目" :disabled="disabled"><option value="*">全部项目（{{scan.projects.length}}）</option><option v-for="p in scan.projects" :key="p.path" :value="p.path">{{p.name||'根目录项目'}}</option></select>
    <select v-model="type" aria-label="筛选附件类型" :disabled="disabled"><option value="">全部附件类型</option><option v-for="(label,i) in attachmentTypes" :key="i" :value="String(i)">{{label}}</option></select>
   </div>
-  <div class="attachment-list-info"><span><FolderTree/>项目文件夹树 <b>{{filtered.length}}</b> 个文件<span v-if="filtered.length!==scan.files.length"> / 共 {{scan.files.length}} 个</span></span><small>合同和发票均可多选，其它附件随发票自动关联</small></div>
+  <div class="attachment-list-info">
+   <span><FolderTree/>项目文件夹树 <b>{{filtered.length}}</b> 个文件<span v-if="filtered.length!==scan.files.length"> / 共 {{scan.files.length}} 个</span></span>
+   <FolderTreeActions v-model="collapsed" :roots="roots" label="项目扫描文件夹操作"/>
+   <small>合同和发票均可多选，其它附件随发票自动关联</small>
+  </div>
   <div class="attachment-tree" role="tree" aria-label="项目文件夹树">
    <div class="attachment-tree-head"><span class="tree-check"><input type="checkbox" aria-label="选择当前视图可识别文件" :checked="allOnView" :indeterminate="selectedOnView>0&&!allOnView" :disabled="disabled||!selectable.length" @change="togglePage(($event.target as HTMLInputElement).checked)"></span><span>文件夹 / 文件</span><span>类型</span><span>大小</span></div>
    <div class="attachment-tree-scroll">

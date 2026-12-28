@@ -11,6 +11,7 @@ import {ElMessage} from 'element-plus'
 import {confirmInvoiceReview,invoiceGrossValue} from './invoice-review'
 import {userErrorMessage} from './auth/auth'
 import {buildFileTree,flattenFileTree,type FileTreeItem} from './file-tree'
+import FolderTreeActions from './FolderTreeActions.vue'
 
 const invoiceHeadFields=[{key:'number',label:'发票号码'},{key:'date',label:'开票日期'},{key:'net',label:'不含税金额（元）'},{key:'gross',label:'含税金额（元）'},{key:'buyer',label:'购买方'},{key:'seller',label:'销售方'}] as const
 const invoiceItemFields=[{key:'goods',label:'项目名称'},{key:'model',label:'规格型号'},{key:'qty',label:'数量'},{key:'unit',label:'单位'},{key:'price',label:'不含税单价（元）'},{key:'net',label:'不含税金额（元）'},{key:'rate',label:'税率'},{key:'tax',label:'税额（元）'},{key:'gross',label:'含税金额（元）'}] as const
@@ -72,7 +73,11 @@ function detail(path:string){const next=new Set(expanded.value);next.has(path)?n
  <div class="recognition-results">
   <div class="result-header"><div><h3>识别预览</h3><small>{{ready.length}} 份已完成 · {{importable.length-ready.length}} 份待复核可继续导入 · {{records.length-importable.length}} 份不可导入</small></div><button class="primary" :disabled="!selectedCount||disabled" @click="emit('import')"><UploadCloud/>确认导入 {{selectedCount}} 份</button></div>
   <div class="recognition-filters"><label class="result-search"><Search/><input v-model="query" type="search" aria-label="搜索识别结果" placeholder="搜索文件、项目名称、型号或发票号码"></label><select v-model="status" aria-label="筛选识别状态"><option value="">全部识别状态</option><option value="confirmed">已复核（{{records.filter(r=>r.contractReview?.confirmed||r.invoiceReview?.confirmed).length}}）</option><option v-for="(label,key) in recognitionLabels" :key="key" :value="key">{{label}}（{{records.filter(r=>r.status===key).length}}）</option></select><select v-model="kind" aria-label="筛选识别类型"><option value="">全部资料类型</option><option value="contract">合同</option><option value="invoice">发票</option></select></div>
-  <div class="recognition-info"><span><FolderTree/>项目文件夹树 · 共 {{filtered.length}} 份<span v-if="filtered.length!==records.length"> / 全部 {{records.length}} 份</span> · 已选 {{selectedCount}} 份</span><small>同一项目合同使用单选，发票可多选，展开详情可查看识别明细</small></div>
+  <div class="recognition-info">
+   <span><FolderTree/>项目文件夹树 · 共 {{filtered.length}} 份<span v-if="filtered.length!==records.length"> / 全部 {{records.length}} 份</span> · 已选 {{selectedCount}} 份</span>
+   <FolderTreeActions v-model="collapsed" :roots="roots" label="识别预览文件夹操作"/>
+   <small>同一项目合同使用单选，发票可多选，展开详情可查看识别明细</small>
+  </div>
   <div ref="scroll" class="recognition-scroll" role="region" aria-label="识别结果项目树滚动区域" tabindex="0">
    <table class="recognition-table"><caption class="sr-only">按项目文件夹树展示合同与发票识别结果</caption><colgroup><col style="width:42px"><col><col style="width:72px"><col style="width:96px"><col style="width:90px"><col style="width:170px"><col style="width:78px"></colgroup>
     <thead><tr><th><input type="checkbox" aria-label="选择当前视图可导入记录" :checked="allOnPage" :indeterminate="countOnPage>0&&!allOnPage" :disabled="disabled||!selectable.length" @change="toggleRecords(selectable,($event.target as HTMLInputElement).checked)"></th><th>文件夹 / 文件</th><th>类型</th><th>识别状态</th><th>命中 / 明细</th><th>项目名称 / 型号</th><th>详情</th></tr></thead>
@@ -95,6 +100,7 @@ function detail(path:string){const next=new Set(expanded.value);next.has(path)?n
  </div>
 </template>
 <style scoped>
+.recognition-info{align-items:center}
 .recognition-results{margin-top:24px;border-top:1px solid var(--line);padding-top:22px;min-width:0}
 .result-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap}.result-header h3{margin:0 0 5px;font-size:16px}.result-header small,.recognition-info{color:var(--muted);font-size:12px;line-height:1.6}
 .recognition-results button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:5px 10px;font-size:12px}.result-header .primary{min-height:40px;padding:8px 14px;font-size:13px}.recognition-results svg{width:16px;height:16px;flex:none}

@@ -31,6 +31,19 @@ export function buildFileTree<T extends FileTreeItem>(items:T[]):FileTreeNode<T>
  return sortNodes([...roots.values()])
 }
 
+// Include hidden descendants so opening one project after "collapse all"
+// reveals only its immediate children.
+export function folderKeys(roots:FileTreeNode[]){
+ const keys:string[]=[]
+ function visit(node:FileTreeNode){
+  if(node.kind==='file')return
+  keys.push(node.key)
+  node.children.forEach(visit)
+ }
+ roots.forEach(visit)
+ return keys
+}
+
 export function flattenFileTree<T extends FileTreeItem>(roots:FileTreeNode<T>[],collapsed:Set<string>){
  const rows:{node:FileTreeNode<T>;depth:number}[]=[]
  const walk=(node:FileTreeNode<T>,depth:number)=>{rows.push({node,depth});if(!collapsed.has(node.key))for(const child of node.children)walk(child,depth+1)}
