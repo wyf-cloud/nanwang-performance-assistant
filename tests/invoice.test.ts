@@ -30,6 +30,16 @@ it('正式表和样例：发票代码可见，验证规则引用实际字典，�
  }
 })
 
+it('新建资料库金额列显示实际小数位，不隐藏两位之后的数值',async()=>{
+ const w=await load(await output(await template(defaults()))),invoice=w.getWorksheet(tabs[1])!,detail=w.getWorksheet(tabs[2])!
+ for(const cell of ['F2','G2'])expect(invoice.getCell(cell).numFmt).toBe('#,##0.############')
+ for(const cell of ['G2','I2','J2'])expect(detail.getCell(cell).numFmt).toBe('#,##0.############')
+ invoice.getCell('F3').value=5228.222
+ const roundTrip=await load(await output(w))
+ expect(roundTrip.getWorksheet(tabs[1])!.getCell('F3').value).toBe(5228.222)
+ expect(roundTrip.getWorksheet(tabs[1])!.getCell('F3').numFmt).toBe('#,##0.############')
+})
+
 it('纸票代码必须是10或12位纯数字文本；百分号单位可预检，附件定位到K和L',async()=>{
  const c=sampleConfig();c.supplier='黄山电气有限公司';const book=await template(c)
  sampleRows(c,true).forEach((rows,i)=>rows.forEach((a,n)=>a.forEach((x,k)=>{if(x!==null)book.getWorksheet(tabs[i])!.getCell(n+2,k+1).value=typeof x==='string'?x.replaceAll('示例','黄山'):x})))

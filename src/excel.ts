@@ -87,7 +87,7 @@ export async function template(config:Config,isSample=false){
  col.width=Math.max(col.width!,['owner','seller','buyer','name','cat','invoiceType','goods'].includes(f.k)?40:f.k==='number'?30:f.t==='附件'?31:f.k==='contract'?40:18)
  if(f.choices?.length)col.width=Math.max(col.width!,Math.min(64,Math.max(...f.choices.map(v=>v.length))*2+6))
  const numeric=['金额','税额','数量','单价','税率','条数'].includes(f.t)
- const numFmt=f.k==='total'?'#,##0.00####':f.t==='税率'?'0.00%':f.t==='日期'?'yyyy-mm-dd':f.t==='金额'||f.t==='税额'?'#,##0.00':numeric||f.t==='自动'?'General':'@'
+ const numFmt=f.k==='total'||f.t==='金额'||f.t==='税额'?'#,##0.############':f.t==='税率'?'0.00%':f.t==='日期'?'yyyy-mm-dd':numeric||f.t==='自动'?'General':'@'
  const letter=col.letter,ref=letter+'2';const dv:any={allowBlank:!f.required,showErrorMessage:true,errorTitle:'格式不符',error:f.help,showInputMessage:true,promptTitle:f.n.slice(0,30),prompt:f.help}
  const key=listKey(i,f),source=lists.formula.get(key)
  if(source&&source.length>255)throw Error(f.n+' 的下拉公式过长，请检查品类及标签配置')
