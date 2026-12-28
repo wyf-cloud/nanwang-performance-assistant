@@ -17,7 +17,7 @@ function one<T>(xs:T[],name:string):T{if(xs.length!==1)throw Error(`${name} 匹�
  * without changing the DOM. The timeout is only a safety boundary and never a
  * reason to advance to the next operation.
  */
-async function wait<T>(fn:()=>T|undefined,name:string,ms=10000):Promise<T>{
+async function wait<T>(fn:()=>T|undefined,name:string,ms=10000,pulseMs=300,onTimeout?:()=>Error):Promise<T>{
  const start=Date.now(),deadline=start+ms
  let result:T|undefined
  const check=()=>{try{const value=fn();if(value){result=value;return true}}catch(error){throw error}return false}
@@ -30,12 +30,12 @@ async function wait<T>(fn:()=>T|undefined,name:string,ms=10000):Promise<T>{
   observe(document)
   for(const frame of nestedFrames())if(frame.contentDocument&&frame.contentDocument!==document)observe(frame.contentDocument)
   const remaining=Math.max(1,deadline-Date.now())
-  const pulse=setTimeout(resolveWake,Math.min(300,remaining))
-  try{await Promise.race([wake,new Promise<void>(resolve=>setTimeout(resolve,remaining))])}
+  const pulse=setTimeout(resolveWake,Math.min(pulseMs,remaining))
+  try{await wake}
   finally{clearTimeout(pulse);observers.forEach(observer=>observer.disconnect())}
   if(check())return result as T
  }
- throw Error(name+'，等待超时，请检查页面状态')
+ throw onTimeout?.()??Error(name+'，等待超时，请检查页面状态')
 }
 const dialogSelector='[role=dialog],dialog[open],.el-dialog,.ivu-modal,.ant-modal,.mini-window,.vxe-modal--box,.c5-dialog'
 const pageLoadingSelector='.el-loading-mask,.ivu-loading,.ivu-spin,.ant-spin-spinning,.vxe-loading,.layui-layer-loading,[aria-busy=true],.is-loading,.loading,.loading-mask'
@@ -399,6 +399,8 @@ async function values(root:ParentNode,fields:Values,read=false,expected:Record<s
 function hasEditor(cell:HTMLElement){
  return all(cell,ctrl+','+comboSelector+',[role=radio],[contenteditable=true]').length>0
 }
+const textEditorSelector='input:not([type]),input[type=text],input[type=search],input[type=tel],input[type=email],input[type=url],input[type=number],textarea,[contenteditable=true]'
+const materialName='货物或应税劳务、服务名称'
 function tableEditorRoot(cell:HTMLElement):HTMLElement|undefined{
  if(hasEditor(cell))return cell
  // C5 can mount the active inline editor in a body-level overlay instead of
@@ -406,7 +408,7 @@ function tableEditorRoot(cell:HTMLElement):HTMLElement|undefined{
  // overlaps this exact cell, so a neighboring field cannot be mistaken for it.
  const active=cell.ownerDocument.activeElement
  const view=cell.ownerDocument.defaultView
- if(!view||!(active instanceof view.HTMLElement)||!active.matches('input:not([type]),input[type=text],input[type=search],input[type=tel],input[type=email],input[type=url],input[type=number],textarea,[contenteditable=true]')||!visible(active)||!enabled(active))return
+ if(!view||!(active instanceof view.HTMLElement)||!active.matches(textEditorSelector)||!visible(active)||!enabled(active))return
  const a=cell.getBoundingClientRect(),b=active.getBoundingClientRect()
  const overlapWidth=Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))
  const overlapHeight=Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top))
@@ -415,72 +417,105 @@ function tableEditorRoot(cell:HTMLElement):HTMLElement|undefined{
  if(cellArea<=0||editorArea<=0||overlap/cellArea<0.5||overlap/editorArea<0.5)return
  return active
 }
-function clickLike(element:HTMLElement,detail=1){
+function clickLike(element:HTMLElement,detail:1|2){
  const view=element.ownerDocument.defaultView||window
- for(const [type,buttons] of [['pointerdown',1],['mousedown',1],['pointerup',0],['mouseup',0]] as const){
-  if(type.startsWith('pointer')&&typeof view.PointerEvent!=='undefined')element.dispatchEvent(new view.PointerEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,detail,pointerId:1,pointerType:'mouse',isPrimary:true}))
-  else if(!type.startsWith('pointer'))element.dispatchEvent(new view.MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,detail}))
+ const rect=element.getBoundingClientRect()
+ const event={bubbles:true,cancelable:true,composed:true,view,button:0,detail,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}
+ for(const [type,buttons] of [['pointerdown',1],['mousedown',1],['pointerup',0],['mouseup',0],['click',0],['dblclick',0]] as const){
+  if(!element.isConnected||!enabled(element)||type==='dblclick'&&detail!==2)return
+  if(type.startsWith('pointer')){
+   if(typeof view.PointerEvent!=='undefined')element.dispatchEvent(new view.PointerEvent(type,{...event,buttons,pointerId:1,pointerType:'mouse',isPrimary:true}))
+  }else element.dispatchEvent(new view.MouseEvent(type,{...event,buttons}))
  }
- element.dispatchEvent(new view.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view,button:0,buttons:0,detail}))
 }
-function doubleClickLike(element:HTMLElement){
- const view=element.ownerDocument.defaultView||window
- // A dblclick is preceded by a second click. Dispatching dblclick alone is
- // accepted by permissive fixtures but does not reproduce the C5 event path.
- clickLike(element,2)
- element.dispatchEvent(new view.MouseEvent('dblclick',{bubbles:true,cancelable:true,composed:true,view,button:0,buttons:0,detail:2}))
-}
+const actionSelector='a,button,[role=link],[role=button],input,select,textarea,[contenteditable=true]'
 function tableActivationTargets(cell:HTMLElement){
- const candidates=[
-  cell.querySelector<HTMLElement>(':scope > .table-empty'),
-  cell.querySelector<HTMLElement>(':scope > [data-field]'),
-  cell.querySelector<HTMLElement>(':scope > div'),
-  cell
- ].filter((e):e is HTMLElement=>!!e&&visible(e)&&enabled(e))
- return [...new Set(candidates)]
+ const rect=cell.getBoundingClientRect()
+ const hit=cell.ownerDocument.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
+ const candidates=[hit&&cell.contains(hit)?hit as HTMLElement:null,cell.querySelector<HTMLElement>('.table-empty'),cell.querySelector<HTMLElement>('[data-field]'),cell.querySelector<HTMLElement>(':scope > div'),cell]
+ return [...new Set(candidates.filter((e):e is HTMLElement=>!!e&&visible(e)&&enabled(e)&&!e.closest('[inert],'+actionSelector)))]
 }
-async function setTableCell(resolve:()=>HTMLElement|undefined,name:string,value:string,read:boolean,expected?:string[]){
- let cell=resolve()
- if(!cell)throw Error('缺失明细列 '+name)
- let editor=tableEditorRoot(cell)
+const DETAIL_CELL_TIMEOUT=20_000,DETAIL_ROWS_TIMEOUT=45_000
+// Leave a quiet interval for widgets that restart their render timer on every
+// gesture. This pauses clicks only; DOM readiness is still observed throughout.
+const ACTIVATION_BACKOFF_MS=[1200,1800,3000,6500]
+type CellWaitReason='loading'|'grid'|'row'|'cell'|'disabled'|'editor'
+type CellResolver=()=>HTMLElement|CellWaitReason
+function editorReady(root:HTMLElement,name:string,value:string){
+ if(!enabled(root)||root.closest('[inert]'))return false
+ if(name===materialName){
+  const controls=root.matches(textEditorSelector)?[root]:all(root,textEditorSelector)
+  return controls.length===1&&enabled(controls[0])&&!controls[0].closest('[inert],[readonly],[aria-readonly=true],'+comboSelector)
+ }
+ // Native read-only inputs inside a dropdown are normal. A plain input,
+ // however, may still be locked while C5 is preparing its validation rules.
+ if(all(root,comboSelector).some(enabled))return true
+ const controls=root.matches(ctrl+',[contenteditable=true]')?[root]:all(root,ctrl+',[contenteditable=true],[role=radio]')
+ return controls.some(e=>enabled(e)&&!e.closest('[inert],[aria-readonly=true]')&&(!e.hasAttribute('readonly')||equal(name,(e as HTMLInputElement).value,value)))
+}
+async function waitForTableCell(resolve:CellResolver,name:string,value:string,read:boolean,budget:{remaining:number}){
+ const start=Date.now(),limit=start+Math.min(budget.remaining,DETAIL_CELL_TIMEOUT)
+ let attempts=0,nextAction=0,pending:{target:HTMLElement,at:number}|undefined
+ let reason:CellWaitReason='cell'
+ const timeout=()=>{
+  const waitMs=Date.now()-start
+  const hints={loading:'仍有加载标志',grid:'表格正在重绘',row:'目标行尚未就绪',cell:'目标单元格尚未就绪',disabled:'控件仍不可编辑',editor:'平台未返回可编辑控件'}
+  return Object.assign(Error(name+(read?' 单元格未就绪':' 单元格未进入编辑状态')+'，'+hints[reason]+'（等待 '+Math.round(waitMs/1000)+' 秒，尝试激活 '+attempts+' 次），已保留明细窗口'),{cellDiagnostic:{attempts,waitMs,reason}})
+ }
+ // Mutations wake this check immediately. Only the activation gesture may be
+ // retried; never repeat Add, the value write, or Save on a slow response.
+ const state=await wait(()=>{
+  if(Date.now()>=limit)throw timeout()
+  const cell=resolve()
+  if(typeof cell==='string'){reason=cell;pending=undefined;return}
+  const editor=tableEditorRoot(cell)
+  if(read)return {cell,editor}
+  if(!enabled(cell)||cell.closest('[inert],[aria-readonly=true]')||editor&&!editorReady(editor,name,value)){
+   reason='disabled';pending=undefined;return
+  }
+  if(editor)return {cell,editor}
+  reason='editor'
+  const now=Date.now()
+  if(now<nextAction)return
+  cell.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+  const targets=tableActivationTargets(cell)
+  if(!targets.length){reason='cell';pending=undefined;return}
+  // A repaint can invalidate the entire row, including the original hot
+  // spot. Never send the second click to a stale element or another row.
+  if(pending&&targets.includes(pending.target)){
+   const {target,at}=pending
+   pending=undefined
+   nextAction=now+ACTIVATION_BACKOFF_MS[Math.min(attempts,ACTIVATION_BACKOFF_MS.length)-1]
+   // Background-tab timers can be throttled past the double-click window.
+   if(now-at>450){
+    clickLike(target,1)
+    if(resolve()!==cell||tableEditorRoot(cell)||!target.isConnected)return
+   }
+   clickLike(target,2)
+  }else{
+   const target=targets[attempts%targets.length]
+   pending={target,at:now}
+   nextAction=now+120
+   attempts++
+   clickLike(target,1)
+  }
+  // A synchronous editor can appear before the mutation observer is armed.
+  const current=resolve()
+  if(typeof current!=='string'){
+   const root=tableEditorRoot(current)
+   if(root&&enabled(current)&&!current.closest('[inert],[aria-readonly=true]')&&editorReady(root,name,value))return {cell:current,editor:root}
+  }
+ },name,Math.max(1,limit-start),140,timeout)
+ // Charge stalled controls, not ordinary work on a long, responsive grid.
+ budget.remaining-=Math.max(0,Date.now()-start-250)
+ return {...state,attempts,waitMs:Date.now()-start}
+}
+async function setTableCell(resolve:CellResolver,name:string,value:string,read:boolean,budget:{remaining:number},expected?:string[]){
+ const {cell,editor}=await waitForTableCell(resolve,name,value,read,budget)
  if(!editor){
-  if(read){
-   // A collapsed row shows formatted values, not labels. Keep punctuation and spaces intact.
-   if(!equal(name,cell.innerText.trim(),value))throw Error(name+' 回读不一致，已暂停')
-   return
-  }
-  let activated=false
-  const activationDeadline=Date.now()+12_000
-  for(const target of tableActivationTargets(cell)){
-   const remaining=activationDeadline-Date.now()
-   if(remaining<=0)break
-   const current=resolve(),currentEditor=current&&tableEditorRoot(current)
-   if(current&&currentEditor){cell=current;editor=currentEditor;activated=true;break}
-   const firstTarget=target.isConnected?target:(current&&tableActivationTargets(current)[0])
-   if(!firstTarget)continue
-   clickLike(firstTarget,1)
-   // Let the normal single-click transition render before trying a double-click.
-   try{
-    const state=await wait(()=>{const current=resolve(),root=current&&tableEditorRoot(current);return current&&root?{cell:current,editor:root}:undefined},name+' 单元格未进入编辑状态',Math.min(180,remaining))
-    cell=state.cell;editor=state.editor
-    activated=true
-    break
-   }catch{}
-   const afterClickRemaining=activationDeadline-Date.now()
-   if(afterClickRemaining<=0)break
-   const afterClickCell=resolve(),afterClickEditor=afterClickCell&&tableEditorRoot(afterClickCell)
-   if(afterClickCell&&afterClickEditor){cell=afterClickCell;editor=afterClickEditor;activated=true;break}
-   const secondTarget=firstTarget.isConnected?firstTarget:(afterClickCell&&tableActivationTargets(afterClickCell)[0])
-   if(!secondTarget)continue
-   doubleClickLike(secondTarget)
-   try{
-    const state=await wait(()=>{const current=resolve(),root=current&&tableEditorRoot(current);return current&&root?{cell:current,editor:root}:undefined},name+' 单元格双击后未进入编辑状态',Math.min(2600,afterClickRemaining))
-    cell=state.cell;editor=state.editor
-    activated=true
-    break
-   }catch{}
-  }
-  if(!activated)throw Error(name+' 单元格未进入编辑状态，平台未返回可编辑控件')
+  // A collapsed row shows formatted values, not labels. Keep punctuation and spaces intact.
+  if(!equal(name,cell.innerText.trim(),value))throw Error(name+' 回读不一致，已暂停')
+  return
  }
  // Unlike a dropdown, the C5 invoice unit is a plain text field. Still enforce the workbook list.
  if(name==='单位'&&expected&&!combo(editor||cell).length&&(cell.querySelector('[data-field="itemUnit"] .c5-input input[type=text]')||!!editor&&editor!==cell&&editor.matches('input[type=text]'))){
@@ -752,42 +787,115 @@ async function openInvoiceDialog(expected?:{number:string,code:string,lengths?:n
  return dialog('发票类型')
 }
 async function dialog(name:string){return wait(()=>{const frame=frameFor('/invoicePrfInfoAdd.html'),doc=frame&&frameDocument(frame);if(doc&&txt(doc.documentElement).includes(name))return doc;return dialogs().find(e=>txt(e).includes(name))},name+' 发票窗口')}
+function detailLoading(md:ParentNode){
+ if(!pageVisible(md))throw Error('发票物资明细窗口已关闭或页面已更新，已暂停')
+ const host=md.nodeType===9?(md as Document).defaultView?.frameElement:md as HTMLElement
+ if(host?.closest('[aria-busy=true]'))return true
+ // Some C5 grids retain a .loading container around the actual table.
+ return all(md,pageLoadingSelector).some(e=>!e.matches('.loading:not([aria-busy=true])')||!e.querySelector('table'))
+}
+function detailSnapshot(md:ParentNode){
+ if(detailLoading(md))return 'loading' as const
+ try{
+  // A split table can replace just its body while retaining the original
+  // header. Re-resolve both parts instead of holding a closure on old rows.
+  const grid=table(md,'规格型号')
+  return {grid,rows:grid.rows()}
+ }catch(error){
+  if(error instanceof Error&&/表格尚未加载|表体与表头列数不符/.test(error.message))return 'grid' as const
+  throw error
+ }
+}
+// Manual diagnosis must not create a row, change values or advance the form.
+// Re-check the guards on every activation attempt, including after a redraw.
+async function checkDetailEditor(id:string,href:string){
+ if(!id?.trim()||new URL(href).searchParams.get('reviewSupplierId')!==id)throw Error('明细检查需要匹配当前申请标识，请重新连接')
+ const invoice=frameFor('/invoicePrfInfoAdd.html'),frame=frameFor('/resoInfoDirRelTagList.html')
+ const md=frame&&frameDocument(frame)
+ if(!invoice||!md)throw Error('请先打开新增发票及发票物资明细窗口，保留一行空白明细')
+ const invoiceDoc=invoice.contentDocument,invoiceUrl=invoiceDoc?.URL,detailUrl=md.URL
+ let seenRow=false
+ const resolve:CellResolver=()=>{
+  if(location.href!==href||frameFor('/invoicePrfInfoAdd.html')!==invoice||frameFor('/resoInfoDirRelTagList.html')!==frame||
+   invoice.contentDocument!==invoiceDoc||invoiceDoc?.URL!==invoiceUrl||frame.contentDocument!==md||md.URL!==detailUrl)throw Error('发票窗口已变化，已停止检查')
+  const current=detailSnapshot(md)
+  if(typeof current==='string')return current
+  const {grid,rows}=current
+  if(seenRow&&!rows.length)return 'row'
+  const row=one(rows,'明细检查需要唯一一行，当前明细行')
+  seenRow=true
+  const {index,field}=one(detailColumns(grid.head,{[materialName]:''}),'明细名称列')
+  const cell=all(row,'td')[index]
+  if(!cell)return 'cell'
+  if(field&&[cell,...all(cell,'[data-field]')].some(e=>e.dataset.field&&e.dataset.field!==field))throw Error('明细名称列与输入框不一致，已停止检查')
+  const focus=md.activeElement,editor=tableEditorRoot(cell)
+  if(focus?.matches(ctrl+',[contenteditable=true],'+comboSelector)&&focus!==editor&&!cell.contains(focus))throw Error('其他控件正在编辑，已停止检查')
+  if(!editor&&all(cell,actionSelector).length)throw Error('明细首格含有其他操作控件，已停止检查')
+  const controls=editor&&editor!==cell?[editor]:all(cell,ctrl+',[contenteditable=true]')
+  const text=cell.innerText.trim(),placeholder=!editor&&text==='empty'&&all(cell,'.table-empty').some(e=>e.innerText.trim()===text)
+  if(text&&!placeholder||controls.some(e=>e.matches(ctrl)?(e as HTMLInputElement).value.length:e.innerText.trim()))throw Error('明细首格已有内容，已停止检查')
+  if(!editor&&all(row,'td').some(e=>e!==cell&&all(e,textEditorSelector).length))throw Error('其他单元格正在编辑，已停止检查')
+  return cell
+ }
+ const {attempts,waitMs}=await waitForTableCell(resolve,materialName,'',false,{remaining:DETAIL_CELL_TIMEOUT})
+ return {attempts,waitMs}
+}
 async function detail(d:ParentNode,lines:Values[],read:boolean,choices:Record<string,string[]>={},contractUnit?:string){
+ await wait(()=>buttons(d,'编辑').length===1&&!detailLoading(d),'发票物资明细编辑按钮',15000)
  click(d,'编辑')
- const target=await wait(()=>{
-  const frame=frameFor('/resoInfoDirRelTagList.html'),doc=frame&&frameDocument(frame)
-  if(frame&&doc)return {root:doc,frame}
-  const modal=dialogs().find(e=>e!==d&&txt(e).includes('发票物资明细'))
-  if(modal)return {root:modal,modal}
- },'发票物资明细窗口')
  const md=await wait(()=>{
-  if(target.frame){const doc=frameDocument(target.frame);if(!doc)return;if(lines.length){try{table(doc,'规格型号')}catch{return}}else if(!buttons(doc,'保存').length)return;return doc}
-  if(lines.length){try{table(target.root,'规格型号')}catch{return}}else if(!buttons(target.root,'保存').length)return
-  return target.root
- },'发票物资明细页面')
+  const frame=frameFor('/resoInfoDirRelTagList.html')
+  const root=frame?frameDocument(frame):dialogs().find(e=>e!==d&&txt(e).includes('发票物资明细'))
+  if(!root||detailLoading(root))return
+  if(lines.length){try{table(root,'规格型号')}catch{return}}else if(!buttons(root,'保存').length)return
+  return root
+ },'发票物资明细页面',20000)
  if(lines.length){
-  let grid=table(md,'规格型号')
-  const rows=()=>{
-   if(!grid.head.isConnected)grid=table(md,'规格型号')
-   return grid.rows()
-  }
+  const budget={remaining:DETAIL_ROWS_TIMEOUT}
+  const snapshot=()=>detailSnapshot(md)
   for(const [i,line] of lines.entries()){
-   const columns=detailColumns(grid.head,line,contractUnit)
-   if(!read&&!rows()[i]){click(md,'添加');await wait(()=>rows()[i],'新增明细')}
-   let row=read?await wait(()=>rows()[i],'发票物资明细行尚未加载',10000):rows()[i]
-   if(!row)throw Error(read?'发票物资明细行尚未加载':'明细行缺失')
-   for(const {index,field,name,value} of columns){
-    const resolve=()=>{
-     if(!row?.isConnected)row=rows()[i]
-     const cell=row&&all(row,'td')[index]
-     const actual=cell?.querySelector<HTMLElement>(':scope > [data-field]')?.dataset.field
-     if(field&&actual&&actual!==field)throw Error('明细列与输入框不一致：'+name)
+   let emptySince=0
+   const start=Date.now()
+   const ready=await wait(()=>{
+    const current=snapshot()
+    if(typeof current==='string'){emptySince=0;return}
+    const {grid,rows}=current
+    if(rows.length>lines.length)throw Error('物资明细行数不一致')
+    if(!rows[i]){
+     if(read||rows.length!==i||buttons(md,'添加').length!==1){emptySince=0;return}
+     // Require a stable empty slot, not just a blank frame during refresh.
+     if(!emptySince)emptySince=Date.now()
+     if(Date.now()-emptySince<250)return
+    }
+    return {columns:detailColumns(grid.head,line,contractUnit),add:!rows[i],headers:grid.hs}
+   },read?'发票物资明细行尚未加载':'发票物资明细表格或添加按钮尚未就绪',Math.min(20000,budget.remaining))
+   budget.remaining-=Math.max(0,Date.now()-start-350)
+   if(ready.add)click(md,'添加')
+   for(const {index,field,name,value} of ready.columns){
+    const resolve:CellResolver=()=>{
+     const current=snapshot()
+     if(typeof current==='string')return current
+     const {grid,rows}=current
+     if(rows.length>lines.length)throw Error('物资明细行数不一致')
+     if(!rows[i])return 'row'
+     if(grid.hs.length!==ready.headers.length||grid.hs.some((h,j)=>h!==ready.headers[j]))throw Error('明细表头已变化，已暂停：'+name)
+     const cells=all(rows[i],'td'),cell=cells[index]
+     const serial=cells[grid.hs.indexOf('序号')]
+     if(serial&&/^\d+$/.test(txt(serial))&&Number(txt(serial))!==i+1)throw Error('明细行序号不一致，已暂停')
+     if(!cell)return 'cell'
+     const headerField=all(grid.head,'thead th')[index]?.dataset.field
+     if(headerField!==field||field&&[cell,...all(cell,'[data-field]')].some(e=>e.dataset.field&&e.dataset.field!==field))throw Error('明细列与输入框不一致：'+name)
      return cell
     }
-    await setTableCell(resolve,name,value,read,choices[name])
+    await setTableCell(resolve,name,value,read,budget,choices[name])
    }
   }
-  if(rows().length!==lines.length)throw Error('物资明细行数不一致')
+  await wait(()=>{
+   const current=snapshot()
+   if(typeof current==='string'||current.rows.length<lines.length)return
+   if(current.rows.length!==lines.length)throw Error('物资明细行数不一致')
+   return true
+  },'物资明细行数不一致',Math.min(10000,budget.remaining))
  }
  // C5 saves the rows while keeping the detail window open. Close only this
  // window after observing a new save acknowledgement or committed row editors.
@@ -803,6 +911,7 @@ async function detail(d:ParentNode,lines:Values[],read:boolean,choices:Record<st
   else if(buttons(md,'关闭').length)click(md,'关闭')
   else closeDetail()
  }else{
+  await wait(()=>!detailLoading(md)&&buttons(md,'保存').length===1,'发票物资明细保存按钮尚未就绪',15000)
   const doc=md.nodeType===9?md as Document:(md as Element).ownerDocument
   const docs=[...new Set([document,doc,...nestedFrames().map(f=>frameDocument(f)).filter((d):d is Document=>!!d)])]
   const notices=()=>docs.flatMap(d=>all(d,'[role=status],[role=alert],.el-message,.ivu-message,.mini-messagebox,.ant-message,.c5-message,.c5-messagebox,.c5-alert'))
@@ -819,7 +928,7 @@ async function detail(d:ParentNode,lines:Values[],read:boolean,choices:Record<st
    if(failure)throw Error('发票物资明细保存未完成：'+failure.innerText.trim())
    acknowledged=acknowledged||fresh.some(e=>/保存成功|操作成功/.test(e.innerText))
    const committed=hadEditors&&!editors().length
-   stable=(acknowledged||committed)&&!all(md,pageLoadingSelector).length?stable+1:0
+   stable=(acknowledged||committed)&&!detailLoading(md)?stable+1:0
    return stable>=3
   },'发票物资明细保存尚未确认，已保留窗口供核对',10000)
   if(!closed())closeDetail()
@@ -858,6 +967,7 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
  // Every business command gets its own readiness gate. This covers the short interval
  // between a stable navigation sample and the following command.
  const expectedPage:Info['page']=(op==='lookup'||op==='open')?'list':'edit'
+ const commandHref=location.href
  state=await waitForCommandReady(m.id||'',expectedPage)
  if(state.page==='list'){
  if(dialogs().length)throw Error('请关闭弹窗后继续')
@@ -872,6 +982,7 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
  case 'save':{if(dialogs().length)throw Error('请先关闭弹窗');const success=()=>all(document,noticeSelector).filter(e=>/保存成功|操作成功/.test(e.innerText));await wait(()=>!success().length,'上次保存提示尚未消失',6000);const before=feedbackSnapshot();click(document,'保存');await wait(()=>{saveFeedbackFailure(before,'合同保存');return success().length>0},'未收到保存成功反馈',20000);return true}
  case 'findInvoice':await waitInvoiceList('等待发票列表稳定');return !!invoiceRow(d.number,d.code,d.choices?.lengths)
  case 'openInvoice':await openInvoiceDialog();return true
+ case 'checkDetailEditor':return checkDetailEditor(m.id,commandHref)
  case 'cancelInvoice':{const win=await dialog('发票类型');await closeInvoice(win,'取消');return true}
  case 'invoice':{const win=await openInvoiceDialog({number:d.fields['发票号码'],code:d.fields['发票代码']||'',lengths:d.choices?.lengths});await values(win,d.fields,false,d.choices?.invoice,d.optional);await detail(win,d.lines,false,d.choices?.detail,d.contractUnit);await attachments(win,d.files);return true}
  case 'confirmInvoice':{const win=await dialog('发票类型');await closeInvoice(win,'确定',d.number?{number:d.number,code:d.code||'',lengths:d.choices?.lengths}:undefined);return true}
@@ -883,7 +994,16 @@ let busy=false
 ;(window as any).__nwDraftHandle=async(m:any)=>{
  if(busy)throw Error('上一项尚未结束')
  busy=true
- try{return await handle(m)}catch(error){try{if(error instanceof Error)Object.assign(error,{uiDiagnostic:uiDiagnostic(m.op)})}catch{}throw error}finally{busy=false}
+ try{return await handle(m)}catch(error){
+  try{
+   if(error instanceof Error){
+    const diagnostic=uiDiagnostic(m.op)
+    if('cellDiagnostic' in error)Object.assign(diagnostic,{cell:error.cellDiagnostic})
+    Object.assign(error,{uiDiagnostic:diagnostic})
+   }
+  }catch{}
+  throw error
+ }finally{busy=false}
 }
 
 

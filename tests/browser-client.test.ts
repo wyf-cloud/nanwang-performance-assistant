@@ -8,6 +8,20 @@ vi.mock('../src/supabase',()=>({requireSupabase:()=>({auth:{getSession}})}))
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();getSession.mockResolvedValue({data:{session:{access_token:'fixture-access-token'}},error:null})})
 
 describe('本机浏览器通信',()=>{
+ it('慢加载明细和附件等待不会在两分钟时中断或重复发出 invoice',async()=>{
+  vi.useFakeTimers()
+  const transport=vi.fn().mockResolvedValueOnce(Response.json({opened:true,currentPageId:'p',pages:[]}))
+   .mockImplementationOnce((_url,init)=>new Promise((resolve,reject)=>{
+    init.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})
+    setTimeout(()=>resolve(Response.json({data:true})),200_000)
+   }))
+  vi.stubGlobal('fetch',transport)
+  const pending=expect(sendPlatformMessage('p','invoice',{files:{发票附件:['test']}})).resolves.toEqual({data:true})
+  await vi.advanceTimersByTimeAsync(200_000)
+  await pending
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(vi.getTimerCount()).toBe(0)
+ })
  it('读取浏览器状态并打开专用浏览器',async()=>{
   const fetchMock=vi.fn()
    .mockResolvedValueOnce(new Response(JSON.stringify({opened:false,currentPageId:'',pages:[]})))
@@ -97,6 +111,8 @@ describe('连接器错误分类',()=>{
   [426,{code:'upgrade_required'},'incompatible','版本'],
   [503,{error:'暂时无法验证平台登录状态，请检查网络后重试。'},'service','网络'],
   [500,{error:'Internal Server Error'},'service','本机连接器处理失败'],
+  [500,{error:'名称 单元格未进入编辑状态，平台未返回可编辑控件 [日志 test]'},'operation','日志 test'],
+  [422,{error:'名称 单元格未进入编辑状态，已等待20秒'},'operation','已等待20秒'],
   [400,{error:'请先进入合同业绩列表'},'operation','合同业绩列表'],
   [400,{error:'Internal exception at secret-path'},'operation','连接器操作失败']
  ] as const)('状态码 %s 分类为 %s', (status,payload,kind,message)=>{

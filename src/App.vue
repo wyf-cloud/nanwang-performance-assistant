@@ -10,7 +10,7 @@ import {log,report,totals} from './excel'
 import {type Root} from './library'
 import ProjectWorkspace from './ProjectWorkspace.vue'
 import ProjectDirectoryGuide from './ProjectDirectoryGuide.vue'
-import {getBrowserStatus,openDedicatedBrowser,needsBridgeUpgrade,isKnownLegacy,updateBridge,browserConnectionInfo,parseBrowserError,BrowserRequestError,type BrowserStatus} from './browser-client'
+import {getBrowserStatus,openDedicatedBrowser,needsBridgeUpgrade,isKnownLegacy,updateBridge,browserConnectionInfo,parseBrowserError,BrowserRequestError,sendPlatformMessage,type BrowserStatus} from './browser-client'
 import {draftEntryStatus} from './draft-entry'
 import DraftProgressPanel from './DraftProgress.vue'
 import {createProgress,applyProgress,finishProgress,requestProgressPause,restoreProgress,DraftPauseError,type DraftProgress,type ProgressUpdate} from './draft-progress'
@@ -239,6 +239,27 @@ async function remember(o:Result){const h={id:o.id,time:o.time,file:root.value!.
 function audit(){void act('正在预检',async()=>{if(!root.value)throw Error('请先打开资料库');await requireDirectoryPermission(root.value);clear();page.value=1;await checkSettings(library.value,plain(config.value));const o=await worker('audit') as Result;out.value=o;await remember(o);ready.value=o.pass;notice(o.pass?'整表预检通过，已生成报告':'已生成检查记录，请处理全部拦截项');void auth.writeOperationLog('precheck',{passed:o.pass,errorCount:totals(o)[0],reviewCount:totals(o)[1],warningCount:totals(o)[2]},library.value)})}
 function exportData(name:string,data:string|Uint8Array){const u=URL.createObjectURL(new Blob([data as BlobPart]));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)}
 function resolveReview(i:any){void act('记录复核',async()=>{const o=out.value!;const {value}=await ElMessageBox.prompt('仅限已核实的业务差异，请填写凭证依据和复核结论。','人工复核：'+i.sheet+' '+i.cell,{inputPattern:/^.{6,200}$/,inputErrorMessage:'请填写 6 到 200 个字',confirmButtonText:'记录复核',cancelButtonText:'取消'});const copy=plain(o);const item=copy.issues[o.issues.indexOf(i)];item.level='WARNING';item.fix='经办人复核：'+value;copy.id='CHECK-'+stamp();copy.time=now();copy.pass=copy.issues.every(x=>x.level==='WARNING');const {saveAudit,recheck}=await import('./library');if(copy.pass)await recheck(root.value!,plain(config.value),copy);await saveAudit(root.value!,copy);out.value=copy;await remember(copy);ready.value=copy.pass;notice('复核依据已写入新报告')})}
+const detailPage=computed(()=>platformPages.value.find(p=>p.id===selectedPageId.value&&new URL(p.url).pathname.endsWith('/ResourceSupportingMaterialsPrfEdit.html')))
+function checkDetailEditor(){void act('检查发票明细首格',async()=>{
+ const page=detailPage.value
+ if(!page||running.value)throw Error('请先选择南网业绩编辑页')
+ const id=new URL(page.url).searchParams.get('reviewSupplierId')
+ if(!id)throw Error('所选编辑页缺少申请标识')
+ await refreshBrowser()
+ if(detailPage.value?.id!==page.id||detailPage.value.url!==page.url)throw Error('编辑页已变化，请重新选择')
+ try{
+  const {data}=await sendPlatformMessage(page.id,'checkDetailEditor',{},{id})
+  if(!Number.isSafeInteger(data?.attempts)||!Number.isSafeInteger(data?.waitMs))throw Error('未收到首格检查结果，请更新连接器')
+  const action=data.attempts?'尝试激活 '+data.attempts+' 次':'原本已可编辑'
+  notice('发票明细首格可编辑，'+action+'，耗时 '+data.waitMs+' 毫秒。未填写或保存。')
+ }catch(e){
+  if(e instanceof BrowserRequestError&&e.status===500){
+   if(e.message.includes('当前页面与业务阶段不匹配'))throw Error('请先更新至支持明细检查的连接器（1.14.3 或更高版本）')
+   if(e.message.includes('[日志 '))throw Error(e.message)
+  }
+  throw e
+ }
+})}
 function link(){void act('连接当前申报页',async()=>{
  binding.value=undefined;jobs.value=[];selected.value=''
  if(!out.value?.pass||!ready.value)throw Error('请先在当前侧栏完成本地预检')
@@ -307,6 +328,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div v-if="platformPages.length" class="row browser-page-select"><label for="platform-page">当前申报页面</label><select id="platform-page" v-model="selectedPageId" @change="unbindPage" :disabled="!!busy||running"><option v-for="p in platformPages" :key="p.id" :value="p.id">{{p.title||p.url}}</option></select></div>
 <div v-else class="connection-explanation"><template v-if="browserConnected"><strong>尚未发现南网页面</strong><p>打开南网浏览器并完成登录，再在浏览器中进入合同业绩列表。连接正常时页面列表每 3 秒自动刷新，也可手动刷新。</p></template><template v-else><strong>请先连接本机连接器</strong><p>连接中断后会停止自动刷新。检查本机连接器运行状态及浏览器的本地网络访问权限，然后点击“刷新页面列表”重试。尚未安装时请联系管理员获取安装方式。</p></template></div>
 <div class="row"><button @click="link" :disabled="!!busy||!canInspect||!selectedPageId||!out?.pass||!ready" :title="!selectedPageId?'先打开专用浏览器并进入南网申报页':!out?.pass||!ready?'先完成数据预检':'连接所选南网页面并确认当前申请'"><ExternalLink/>{{binding?'重新连接申报页':'连接申报页'}}</button><button @click="goto(1)" :disabled="!!busy||running">{{out?.pass?'查看检查报告':'前往数据预检'}}</button></div>
+<div v-if="detailPage&&canInspect&&!running&&!outdatedBridge" class="row"><button @click="checkDetailEditor" :disabled="!!busy||browserChecking">检查明细首格</button><small>只尝试激活已打开的发票物资明细首格，不填写、不保存。</small></div>
 <template v-if="binding"><h3>{{binding.s.category||'申报页'}}已连接{{outdatedBridge?'（只读）':''}}</h3><p>申请标识尾号 {{binding.s.id.slice(-6)}} · 待录入 {{jobs.length}} 份合同</p></template>
 </section>
 <section class="block draft-save"><h2>保存草稿</h2><p>可选择录入选中的合同进行单份试录，或录入本批次所有合同。批量时每份依次新增、填写、保存并返回列表。执行中请保持助手网页和南网专用浏览器开启，不要手动操作申报表单。中断后请回到原申报列表，重新预检、连接，已有记录先回读再处理。「仅核对」只检查平台已有草稿，缺少记录时停止。</p>

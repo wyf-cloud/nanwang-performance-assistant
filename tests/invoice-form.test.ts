@@ -85,7 +85,7 @@ async function prepare(html=layout(),frame=false){
 async function send(values:Record<string,string>=fields,lines:Record<string,string>[]=[],contractUnit?:string){return page.evaluate(async ({fields,lines,contractUnit})=>{
  const data={fields,lines,contractUnit,choices:contractUnit?{detail:{单位:['台','面']}}:undefined,files:{}}
  try{return {data:await (window as any).__nwDraftHandle({scope:'nw-draft',id:'invoice-fields',code:'',op:'invoice',data})}}
- catch(error:any){return {failure:{message:error.message,detail:error.fieldDiagnostic}}}
+ catch(error:any){return {failure:{message:error.message,detail:error.fieldDiagnostic,cell:error.uiDiagnostic?.cell}}}
 },{fields:values,lines,contractUnit})}
 async function controls(){return page.evaluate(()=>{
  const doc=document.querySelector('iframe')?.contentDocument||document
@@ -269,6 +269,64 @@ async function c5Setup(html:string){
  await context.route(detailUrl,r=>r.fulfill({contentType:'text/html',body:html}))
  await prepare(layout(),true)
 }
+async function prepareDetailCheck(){
+ await c5Setup(persistentDetail())
+ await page.locator('#add').click()
+ const invoice=page.locator('iframe').contentFrame()
+ await invoice.locator('#edit-invoice').click()
+ const frame=invoice.locator('iframe').contentFrame()
+ await frame.locator('#append').click()
+ const run=()=>page.evaluate(()=>(window as any).__nwDraftHandle({id:'invoice-fields',op:'checkDetailEditor',data:{}}))
+ return {frame,run}
+}
+describe('现场检查明细首格',()=>{
+ it('复用激活过程，未填值、不保存，不重复激活已就绪的空控件',async()=>{
+  const {frame,run}=await prepareDetailCheck()
+  expect(await run()).toMatchObject({attempts:1,waitMs:expect.any(Number)})
+  expect(await run()).toMatchObject({attempts:0})
+  expect(await frame.locator('tbody tr').count()).toBe(1)
+  expect(await frame.locator('tbody input').evaluateAll(es=>es.map(e=>(e as HTMLInputElement).value))).toEqual(c5Labels.map(()=>''))
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBeUndefined()
+ })
+ it('缺失窗口、空表、多行均拒绝操作',async()=>{
+  await expect(page.evaluate(()=>(window as any).__nwDraftHandle({id:'invoice-fields',op:'checkDetailEditor'}))).rejects.toThrow('请先打开')
+  const {frame,run}=await prepareDetailCheck()
+  await frame.locator('#append').click()
+  await expect(run()).rejects.toThrow('唯一一行')
+  await frame.locator('tbody').evaluate(e=>e.replaceChildren())
+  await expect(run()).rejects.toThrow('唯一一行')
+  expect(await frame.locator('tbody tr').count()).toBe(0)
+ })
+ it('已有文本或其他控件正在编辑时不切换焦点、不覆盖原值',async()=>{
+  const {frame,run}=await prepareDetailCheck()
+  const first=frame.locator('tbody td').nth(2)
+  await first.evaluate(e=>e.textContent='empty')
+  await expect(run()).rejects.toThrow('已有内容')
+  expect(await first.textContent()).toBe('empty')
+  await first.evaluate(e=>e.innerHTML='<span class="table-empty">empty</span>')
+  await run()
+  const other=frame.locator('tbody input').nth(1)
+  await other.fill('保留原值')
+  await expect(run()).rejects.toThrow('其他控件正在编辑')
+  expect(await other.inputValue()).toBe('保留原值')
+  expect(await other.evaluate(e=>e.ownerDocument.activeElement===e)).toBe(true)
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBeUndefined()
+ })
+ it('未关联申请、首格内有按钮或激活期间地址变化时停止，不触发按钮或保存',async()=>{
+  const {frame,run}=await prepareDetailCheck()
+  await expect(page.evaluate(()=>(window as any).__nwDraftHandle({op:'checkDetailEditor'}))).rejects.toThrow('申请标识')
+  const first=frame.locator('tbody td').nth(2)
+  await first.evaluate(e=>e.innerHTML='<button class="table-empty" onclick="top.buttonTriggered=true"></button>')
+  await expect(run()).rejects.toThrow('其他操作控件')
+  expect(await page.evaluate(()=>(window as any).buttonTriggered)).toBeUndefined()
+  await first.evaluate(e=>{
+   e.replaceChildren()
+   e.closest('tr')!.onclick=()=>{const top=e.ownerDocument.defaultView!.top!;top.history.replaceState({},'',top.location.href+'&changed=1')}
+  })
+  await expect(run()).rejects.toThrow('发票窗口已变化')
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBeUndefined()
+ })
+})
 describe('发票物资明细 C5 行编辑',()=>{
  it('空行点击后异步替换整行，连续两行的十个值都正确，且关闭明细',async()=>{
   await c5Setup(c5Page())
@@ -352,11 +410,79 @@ describe('发票物资明细 C5 行编辑',()=>{
   expect(await send(fields,[material],'台')).toEqual({data:true})
   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
  })
+ it('空白 td 的激活事件 6 秒后才生效，按坐标重试但只添加和保存一次',async()=>{
+  const html=persistentDetail()
+   .replace("body.querySelector('[colspan]')", "top.adds=(top.adds||0)+1;body.querySelector('[colspan]')")
+   .replace("row.insertCell().innerHTML='<div class=\"cell table-empty\"></div>'","row.insertCell()")
+   .replace('row.onclick=()=>setTimeout(()=>{',`const start=performance.now();
+    row.onclick=e=>{
+     const cell=row.cells[2],r=cell.getBoundingClientRect();
+     if(e.target!==cell||e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)return;
+     top.clicks=(top.clicks||0)+1;
+     if(performance.now()-start<6000||e.detail!==1)return;
+     top.readyClicks=(top.readyClicks||0)+1;
+     setTimeout(()=>{`)
+   .replace('},40);','},40);};')
+  await c5Setup(html)
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  const state=await page.evaluate(()=>{const w=window as any;return [w.adds,w.readyClicks,w.detailSaveCount,w.clicks]})
+  expect(state.slice(0,3)).toEqual([1,1,1]);expect(state[3]).toBeGreaterThan(1)
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('添加、激活和保存按遮罩就绪，禁用态解除前不输入，单击成功不再双击',async()=>{
+  const html=persistentDetail()
+   .replace('const body=document',`function busy(){
+     document.body.setAttribute('aria-busy','true');
+     setTimeout(()=>document.body.removeAttribute('aria-busy'),480)
+    }
+    busy();top.actions=[];
+    document.addEventListener('click',e=>top.actions.push(document.body.hasAttribute('aria-busy')?'blocked':e.target.id||'cell'),true);
+    const body=document`)
+   .replace('row.onclick=()=>setTimeout(()=>{','busy();row.onclick=()=>setTimeout(()=>{')
+   .replace('row.replaceWith(edit);',`row.replaceWith(edit);
+    const input=edit.querySelector('input');input.disabled=true;
+    setTimeout(()=>input.disabled=false,480);
+    edit.querySelector('td:last-child input').onchange=busy;`)
+  await c5Setup(html)
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).actions)).toEqual(['append','cell','finish'])
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('单击后整行消失再重绘，重新定位行和嵌套热区，不再添加',async()=>{
+  const html=persistentDetail().replace('row.onclick=()=>setTimeout(()=>{',`
+    top.adds=(top.adds||0)+1;
+    row.onclick=()=>{
+     row.remove();
+     setTimeout(()=>{
+      row.onclick=null;
+      row.cells[2].innerHTML='<div><span class="table-empty">可编辑</span></div>';
+      row.querySelector('.table-empty').onclick=activate;
+      body.append(row)
+     },450)
+    };
+    const activate=()=>setTimeout(()=>{`)
+  await c5Setup(html)
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>[(window as any).adds,(window as any).detailSaveCount])).toEqual([1,1])
+ })
+ it('重绘后控件字段与表头不符时立即停止，不把错列当作等待超时',async()=>{
+  const html=persistentDetail().replace('row.replaceWith(edit);',"edit.cells[2].firstChild.dataset.field='itemSpecs';row.replaceWith(edit);")
+  await c5Setup(html)
+  const result=await send(fields,[material],'台')
+  expect(result.failure?.message).toContain('明细列与输入框不一致')
+  expect(await page.frame({url:detailUrl})!.locator('tbody input').first().inputValue()).toBe('')
+  expect(await page.evaluate(()=>(window as any).detailSaveCount)).toBeUndefined()
+ })
  it('编辑器未出现时报告单元格名称与等待状态',async()=>{
   const html=c5Page().replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=()=>setTimeout(()=>{return;")
   await c5Setup(html)
   const result=await send(fields,[material],'台')
   expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
+  expect(result.failure?.cell?.reason).toBe('editor')
+  expect(result.failure?.cell?.attempts).toBeGreaterThan(2)
+  expect(result.failure?.cell?.waitMs).toBeGreaterThanOrEqual(20000)
+  expect(await page.frame({url:detailUrl})!.locator('tbody tr').count()).toBe(1)
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([])
  })
  it.each([['面','itemCountUnit','单位换算'],['台','unknown','匹配到 2 项']])('单位或列有歧义时在新增前暂停 %s %s',async(unit,key,reason)=>{
   await c5Setup(c5Page(undefined,key))

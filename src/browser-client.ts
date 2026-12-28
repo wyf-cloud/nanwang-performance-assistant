@@ -51,6 +51,8 @@ export function parseBrowserError(error:unknown,status?:number):BrowserRequestEr
  if(status===404||status===405||status===426||/incompatible|upgrade_required|版本.*(不匹配|过旧)|仍是旧版/i.test(text))return new BrowserRequestError('incompatible','本机连接器接口或版本不匹配，请检查连接器版本并更新后重试。',status)
  if(object.name==='TimeoutError'||code==='timeout')return new BrowserRequestError('timeout','本机连接器响应超时，请检查运行状态后刷新页面列表。',status)
  if(object.name==='AbortError')return new BrowserRequestError('cancelled','已取消连接器请求。',status)
+ // Older connectors wrap page errors in HTTP 500. Preserve the current binding.
+ if(status===500&&/单元格未进入编辑状态/.test(message))return new BrowserRequestError('operation',message,status)
  if(error instanceof TypeError||/failed to fetch|networkerror|network request failed|fetch failed|econnrefused/i.test(text))return new BrowserRequestError('network','未能连接本机连接器。请检查连接器是否运行，以及浏览器是否允许此网站访问本地网络，然后刷新页面列表。',status)
  if(status&&status>=500)return new BrowserRequestError('service',/[㐀-鿿]/.test(message)?message:'本机连接器处理失败，请稍后重试。',status)
  if(code==='invalid_response')return new BrowserRequestError('invalid-response','本机连接器返回的数据格式不正确，请检查本机服务及版本后重试。',status)
@@ -67,7 +69,7 @@ export function browserConnectionInfo(status:BrowserStatus|null,failure?:Browser
  }
 }
 
-async function request<T>(path:string,init?:RequestInit,accessToken?:string):Promise<T>{
+async function request<T>(path:string,init?:RequestInit,accessToken?:string,operationTimeoutMs=120_000):Promise<T>{
  let token:string|undefined=accessToken
  try{
   if(!token){
@@ -85,7 +87,7 @@ async function request<T>(path:string,init?:RequestInit,accessToken?:string):Pro
  if(signal?.aborted)cancel()
  else signal?.addEventListener('abort',cancel,{once:true})
  // Status authorization can involve two cloud requests. Browser actions may also upload attachments.
- const timer=setTimeout(()=>{timedOut=true;controller.abort()},path==='/api/browser/status'?25000:path==='/api/device/identity'?30000:120000)
+ const timer=setTimeout(()=>{timedOut=true;controller.abort()},path==='/api/browser/status'?25000:path==='/api/device/identity'?30000:operationTimeoutMs)
  try{
   const requestInit:LoopbackRequestInit={...init,headers,cache:'no-store',signal:controller.signal,targetAddressSpace:'loopback'}
   const response=await fetch(bridgeUrl+path,requestInit)
@@ -187,7 +189,10 @@ export async function sendPlatformMessage(pageId:string,op:string,data:any={},in
   if(needsBridgeUpgrade(status))throw Error('南网浏览器服务仍是旧版。请先核对未保存的内容，在草稿录入页点击“更新浏览器服务”。')
  }
  const payload={pageId,op,data:serializedData,id:info?.id,code:info?.code}
- return request<{data:any}>('/api/platform/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
+ // Invoice attachments run sequentially (two 10s readiness gates + 90s upload
+ // per group). Leave the page its own retry budget; never replay an invoice.
+ const invoiceTimeout=op==='invoice'?150_000+110_000*Math.min(3,Object.keys(data?.files||{}).length):undefined
+ return request<{data:any}>('/api/platform/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)},undefined,invoiceTimeout)
 }
 
 // Only the dedicated browser is closed, after the user confirms the tab count.
