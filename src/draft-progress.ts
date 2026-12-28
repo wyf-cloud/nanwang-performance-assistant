@@ -1,6 +1,6 @@
 import type {Job} from './jobs'
 
-export type ProgressPhase = 'prepare' | 'lookup-contract' | 'open-contract' | 'fill-contract' | 'save-contract' | 'verify-contract' | 'lookup-invoice' | 'fill-invoice' | 'save-invoice' | 'verify-invoice' | 'check-persistence' | 'save-draft' | 'return-list' | 'contract-complete' | 'export-report' | 'completed'
+export type ProgressPhase = 'prepare' | 'lookup-contract' | 'open-contract' | 'fill-contract' | 'save-contract' | 'verify-contract' | 'lookup-invoice' | 'fill-invoice' | 'save-invoice' | 'verify-invoice' | 'save-draft' | 'return-list' | 'contract-complete' | 'export-report' | 'completed'
 export type ProgressStatus = 'running' | 'pausing' | 'paused' | 'attention' | 'interrupted' | 'completed'
 export type ItemStatus = 'queued' | 'running' | 'completed' | 'paused' | 'attention'
 export type ProgressUpdate = {phase?:ProgressPhase,jobId?:string,invoiceId?:string,contractVerified?:boolean,invoiceVerified?:boolean,outcome?:'paused'|'attention',detail?:string,report?:'writing'|'ready'|'failed'}
@@ -17,7 +17,7 @@ export const phaseLabels:Record<ProgressPhase,string>={
  'prepare':'检查录入准备条件','lookup-contract':'查找平台合同','open-contract':'打开合同编辑页',
  'fill-contract':'填写合同信息及上传合同附件','save-contract':'保存合同并等待平台确认','verify-contract':'核对平台已有合同',
  'lookup-invoice':'查找平台发票','fill-invoice':'填写发票、物资明细及上传附件','save-invoice':'等待发票保存结果确认','verify-invoice':'核对平台已有发票',
- 'check-persistence':'跳过二次保存后，重开核对合同、发票、明细及附件','save-draft':'保存整份草稿','return-list':'等待返回合同列表','contract-complete':'当前合同处理完成','export-report':'生成录入报告','completed':'本次任务已完成'
+ 'save-draft':'保存整份草稿','return-list':'等待返回合同列表','contract-complete':'当前合同处理完成','export-report':'生成录入报告','completed':'本次任务已完成'
 }
 export const statusLabels:Record<ProgressStatus,string>={running:'正在执行',pausing:'正在暂停',paused:'已暂停',attention:'待核实',interrupted:'上次任务已中断',completed:'已完成'}
 export const itemLabels:Record<ItemStatus,string>={queued:'待处理',running:'正在处理',completed:'已完成',paused:'已暂停',attention:'待核实'}
@@ -71,7 +71,7 @@ export function progressSteps(p:DraftProgress){
   {label:'查找并打开合同',done:!!j?.lookupDone&&p.phase!=='open-contract',active:['lookup-contract','open-contract'].includes(p.phase)},
   {label:p.mode==='仅核对'?'核对合同信息及附件':'填写或核对合同信息及附件',done:!!j?.contractVerified,active:['fill-contract','save-contract','verify-contract'].includes(p.phase)},
   {label:p.mode==='仅核对'?'逐张核对发票':'逐张录入或核对发票',done:!!j?.contractVerified&&!!j?.invoices.every(v=>v.status==='completed'),active:invoiceActive},
-  {label:p.mode==='仅核对'?'返回合同列表':'确认录入结果并返回列表',done:j?.status==='completed',active:['save-draft','return-list','check-persistence'].includes(p.phase)},
+  {label:p.mode==='仅核对'?'返回合同列表':'保存草稿并返回列表',done:j?.status==='completed',active:['save-draft','return-list'].includes(p.phase)},
   {label:'完成队列并导出报告',done:p.status==='completed',active:['export-report','completed'].includes(p.phase)}
  ]
  return rows.map(r=>({...r,state:r.done?'done':r.active?(p.status==='running'?'active':p.status==='pausing'?'active':'paused'):'pending'}))

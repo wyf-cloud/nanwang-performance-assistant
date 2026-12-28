@@ -45,10 +45,7 @@ export type Info={page:'list'|'edit',category:string,id:string,code:string,edita
 export type EventRow={library?:string,time:string,key:string,contract:string,item:string,state:string,detail:string,jobId?:string,runId?:string}
 export interface Port{progress?:ProgressSink;previouslySeen?(job:Job,invoice?:Invoice):Promise<boolean>;call(op:string,data?:any):Promise<any>;navigate(op:string,data:any,next:string):Promise<void>;files(group:Record<string,string[]>):Promise<Record<string,File[]>>;record(j:Job,item:string,state:string,detail?:string):Promise<void>;guard():void}
 // A local history marker triggers one extra read from the live platform.
-export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs,trialDirectReturn=false){
- // Evidence is valid only for this execution. A pre-existing invoice is not a test of persistence.
- const trial=trialDirectReturn&&!verifyOnly
- let proven=false
+export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs){
  for(const job of jobs){let item=job.ht
  const progress=async(phase:ProgressPhase,extra:Parameters<ProgressSink>[0]={})=>{await port.progress?.({phase,jobId:job.yj,invoiceId:item===job.ht?'':item,...extra})}
  try{
@@ -68,50 +65,23 @@ export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs,t
  else await port.record(job,item,'合同已保存')
  await progress(existing?'verify-contract':'save-contract',{contractVerified:true})
  let changed=false
- const probe=trial&&!proven
  for(const v of job.invoices){item=v.id;await progress('lookup-invoice');port.guard()
    let found=await port.call('findInvoice',{number:v.number,code:v.code})
    if(!found&&await port.previouslySeen?.(job,v))found=await port.call('findInvoice',{number:v.number,code:v.code})
    if(!found){
      if(verifyOnly)throw Error('未查到发票，仅核对模式已停止')
      await progress('fill-invoice');await port.record(job,item,'正在填写发票');await port.call('invoice',{contractUnit:job.fields['计量单位'],fields:v.fields,optional:v.optional,lines:v.lines,files:await port.files(v.files)})
-     await progress('save-invoice');port.guard();await port.record(job,item,'发票保存待核实')
-     const confirmed=await port.call('confirmInvoice',{number:v.number,code:v.code})
-     if(trial&&confirmed!==true)throw Error('未收到发票确认结果，已暂停，请核对平台记录')
-     changed=true
+     await progress('save-invoice');port.guard();await port.record(job,item,'发票保存待核实');await port.call('confirmInvoice',{number:v.number,code:v.code});changed=true
    }
    if(found){await progress('verify-invoice');await port.call('verifyInvoice',{invoice:v,contractUnit:job.fields['计量单位']})}
-   await port.record(job,item,found?'已有发票已核对':'发票已添加');await progress(found?'verify-invoice':'save-invoice',{invoiceVerified:!!found||!probe})
+   await port.record(job,item,found?'已有发票已核对':'发票已添加');await progress(found?'verify-invoice':'save-invoice',{invoiceVerified:true})
  }
  item=job.ht;port.guard()
- const back=async()=>{await progress('return-list');port.guard();await port.navigate('back',{},'list');port.guard()}
- if(changed&&!trial){
-   await progress('save-draft');await port.record(job,item,'整份草稿保存中');port.guard();await port.navigate('save',{},'edit')
+ if(changed){
+   await progress('save-draft');await port.record(job,item,'整份草稿保存中');await port.navigate('save',{},'edit');await progress('return-list');await port.navigate('back',{},'list');port.guard()
+   await port.record(job,item,'整份草稿已保存')
  }
- if(changed&&probe)await port.record(job,item,'跳过二次保存，等待重开核对')
- await back()
- if(changed&&probe){
-   // Re-enter through the list, never through the create path. Do not replay writes on a failed check.
-   try{
-     await progress('check-persistence');port.guard()
-     if(await port.call('lookup',locator)!==true)throw Error('返回后未找到原合同')
-     port.guard();await port.navigate('open',{...locator,existing:true},'edit')
-     port.guard()
-     if(await port.call('readContract',{fields:job.fields,optional:job.optional,names:job.files})!==true)throw Error('重开后未能核实合同和附件')
-     for(const v of job.invoices){
-       item=v.id;await progress('check-persistence');port.guard()
-       if(await port.call('verifyInvoice',{invoice:v,contractUnit:job.fields['计量单位']})!==true)throw Error('未能核实发票、明细及附件')
-       await progress('check-persistence',{invoiceVerified:true})
-     }
-     item=job.ht;await back()
-   }catch(e){
-     if(e instanceof DraftPauseError)throw e
-     throw Error('跳过二次保存后的回读未通过，请核对原合同和发票，必要时补录。'+(e instanceof Error?e.message:String(e)))
-   }
-   proven=true
-   await port.record(job,item,'重开核对通过，本次后续合同直接返回')
- }else if(changed)await port.record(job,item,trial?'发票已确认，直接返回列表':'整份草稿已保存')
- await port.record(job,item,'已完成');await progress('contract-complete')
+ item=job.ht;if(!changed){await progress('return-list');await port.navigate('back',{},'list')}await port.record(job,item,'已完成');await progress('contract-complete')
  }catch(e:any){await port.progress?.({jobId:job.yj,invoiceId:item===job.ht?'':item,outcome:e instanceof DraftPauseError?'paused':'attention',detail:e.message});await port.record(job,item,'暂停待核实',e.message);throw e}
  }}
 
