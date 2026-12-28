@@ -191,7 +191,8 @@ export async function sendPlatformMessage(pageId:string,op:string,data:any={},in
  const payload={pageId,op,data:serializedData,id:info?.id,code:info?.code}
  // Invoice attachments run sequentially (two 10s readiness gates + 90s upload
  // per group). Leave the page its own retry budget; never replay an invoice.
- const invoiceTimeout=op==='invoice'?150_000+110_000*Math.min(3,Object.keys(data?.files||{}).length):undefined
+ // Each additional blank-window attempt may wait for close, Edit, grid, row and editor.
+ const invoiceTimeout=op==='invoice'?150_000+3*85_000+110_000*Math.min(3,Object.keys(data?.files||{}).length):undefined
  return request<{data:any}>('/api/platform/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)},undefined,invoiceTimeout)
 }
 

@@ -13,6 +13,7 @@ function sanitizeUi(value){
  const ui={stage:pick(value.stage,ops),dialogCount:count(value.dialogCount),invoiceFrames:count(value.invoiceFrames),detailFrames:count(value.detailFrames),loadingCount:count(value.loadingCount)}
  const cell=value.cell
  if(cell&&typeof cell==='object')ui.cell={attempts:count(cell.attempts),waitMs:count(cell.waitMs),reason:pick(cell.reason,['loading','grid','row','cell','disabled','editor'])}
+ if(ui.cell&&cell.reopens!==undefined)ui.cell.reopens=count(cell.reopens)
  return ui
 }
 export async function traceOperation(body,pageUrl,version,run,dir=logDir){

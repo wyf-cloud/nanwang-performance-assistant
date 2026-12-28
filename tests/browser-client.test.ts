@@ -13,11 +13,11 @@ describe('本机浏览器通信',()=>{
   const transport=vi.fn().mockResolvedValueOnce(Response.json({opened:true,currentPageId:'p',pages:[]}))
    .mockImplementationOnce((_url,init)=>new Promise((resolve,reject)=>{
     init.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})
-    setTimeout(()=>resolve(Response.json({data:true})),200_000)
+    setTimeout(()=>resolve(Response.json({data:true})),370_000)
    }))
   vi.stubGlobal('fetch',transport)
   const pending=expect(sendPlatformMessage('p','invoice',{files:{发票附件:['test']}})).resolves.toEqual({data:true})
-  await vi.advanceTimersByTimeAsync(200_000)
+  await vi.advanceTimersByTimeAsync(370_000)
   await pending
   expect(transport).toHaveBeenCalledTimes(2)
   expect(vi.getTimerCount()).toBe(0)

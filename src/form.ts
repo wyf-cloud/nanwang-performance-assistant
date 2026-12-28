@@ -840,78 +840,159 @@ async function checkDetailEditor(id:string,href:string){
  const {attempts,waitMs}=await waitForTableCell(resolve,materialName,'',false,{remaining:DETAIL_CELL_TIMEOUT})
  return {attempts,waitMs}
 }
-async function detail(d:ParentNode,lines:Values[],read:boolean,choices:Record<string,string[]>={},contractUnit?:string){
- await wait(()=>buttons(d,'编辑').length===1&&!detailLoading(d),'发票物资明细编辑按钮',15000)
+const DETAIL_REOPEN_LIMIT=3
+function detailRoot(d:ParentNode){
+ const frame=frameFor('/resoInfoDirRelTagList.html')
+ if(frame)return frameDocument(frame)
+ const matches=dialogs().filter(e=>e!==d&&txt(e).includes('发票物资明细')&&!e.querySelector('iframe'))
+ return matches.length?one(matches,'发票物资明细窗口'):undefined
+}
+function closeDetailWindow(md:ParentNode,lifetime:ReturnType<typeof windowLifetime>){
+ const scope=lifetime.shell||md
+ const close=all(scope,'.dialog-win-close,[aria-label=关闭],[title=关闭],.el-dialog__headerbtn,.ivu-modal-close,.ant-modal-close,.mini-tools-close')
+  .filter(e=>enabled(e)&&(!lifetime.shell||e.closest(dialogSelector)===lifetime.shell))
+ one(close,'明细关闭按钮').click()
+}
+// A stale grid can lose the just-added row when C5 finishes its initial query.
+// Only discard an empty grid or one entirely blank draft row, never user data.
+function blankDetail(md:ParentNode){
+ const state=detailSnapshot(md)
+ if(typeof state==='string'||state.rows.length>1)return false
+ const active=(md.nodeType===9?md as Document:(md as HTMLElement).ownerDocument).activeElement
+ if(active&&md.contains(active)&&active.matches(textEditorSelector)&&!active.closest('td')&&
+    (active.matches(ctrl)?(active as HTMLInputElement).value:active.textContent?.trim()))return false
+ if(!state.rows.length)return true
+ const cells=all(state.rows[0],'td')
+ return cells.every((cell,index)=>{
+  const text=cell.innerText.trim()
+  if(state.grid.hs[index]==='序号'&&text==='1')return true
+  if(text&&!(text==='empty'&&all(cell,'.table-empty').some(e=>e.innerText.trim()===text)))return false
+  return !all(cell,ctrl).some(e=>!e.matches('input[type=checkbox],input[type=radio]')&&(e as HTMLInputElement).value)
+ })
+}
+async function openDetail(d:ParentNode,hasLines:boolean,guard:()=>void){
+ await wait(()=>{guard();return buttons(d,'编辑').length===1&&!detailLoading(d)},'发票物资明细编辑按钮',15000)
+ guard()
+ if(frameFor('/resoInfoDirRelTagList.html')||detailRoot(d))throw Error('已有物资明细窗口，已停止重复打开')
  click(d,'编辑')
- const md=await wait(()=>{
-  const frame=frameFor('/resoInfoDirRelTagList.html')
-  const root=frame?frameDocument(frame):dialogs().find(e=>e!==d&&txt(e).includes('发票物资明细'))
+ return wait(()=>{
+  guard()
+  const root=detailRoot(d)
   if(!root||detailLoading(root))return
-  if(lines.length){try{table(root,'规格型号')}catch{return}}else if(!buttons(root,'保存').length)return
+  if(hasLines){try{table(root,'规格型号')}catch{return}}else if(!buttons(root,'保存').length)return
   return root
  },'发票物资明细页面',20000)
- if(lines.length){
+}
+async function detail(d:ParentNode,lines:Values[],read:boolean,choices:Record<string,string[]>={},contractUnit?:string){
+ const href=location.href,invoiceDoc=d.nodeType===9?d as Document:(d as HTMLElement).ownerDocument,invoiceUrl=invoiceDoc.URL
+ const ticket=()=>pairedControls(d,'发票号码').map(e=>(e as HTMLInputElement).value)
+ const original=ticket()
+ const guard=()=>{
+  if(href!==location.href||!pageVisible(d)||invoiceDoc.URL!==invoiceUrl)throw Error('发票页面已变化，已停止操作')
+ }
+ const checkTicket=()=>{
+  guard()
+  const current=ticket()
+  if(original.length!==1||!original[0]||current.length!==1||current[0]!==original[0])throw Error('发票号码已变化或无法核对，已停止重开明细')
+ }
+ let reopens=0
+ let md=await openDetail(d,!!lines.length,guard)
+ while(lines.length){
+  const currentWindow=md
+  const assertCurrent=()=>{
+   guard()
+   if(!pageVisible(currentWindow)||detailRoot(d)!==currentWindow)throw Error('发票物资明细窗口已变化，已暂停')
+  }
   const budget={remaining:DETAIL_ROWS_TIMEOUT}
-  const snapshot=()=>detailSnapshot(md)
-  for(const [i,line] of lines.entries()){
-   let emptySince=0
-   const start=Date.now()
-   const ready=await wait(()=>{
-    const current=snapshot()
-    if(typeof current==='string'){emptySince=0;return}
-    const {grid,rows}=current
-    if(rows.length>lines.length)throw Error('物资明细行数不一致')
-    if(!rows[i]){
-     if(read||rows.length!==i||buttons(md,'添加').length!==1){emptySince=0;return}
-     // Require a stable empty slot, not just a blank frame during refresh.
-     if(!emptySince)emptySince=Date.now()
-     if(Date.now()-emptySince<250)return
-    }
-    return {columns:detailColumns(grid.head,line,contractUnit),add:!rows[i],headers:grid.hs}
-   },read?'发票物资明细行尚未加载':'发票物资明细表格或添加按钮尚未就绪',Math.min(20000,budget.remaining))
-   budget.remaining-=Math.max(0,Date.now()-start-350)
-   if(ready.add)click(md,'添加')
-   for(const {index,field,name,value} of ready.columns){
-    const resolve:CellResolver=()=>{
+  const snapshot=()=>{assertCurrent();return detailSnapshot(currentWindow)}
+  let firstCell=true
+  try{
+   for(const [i,line] of lines.entries()){
+    let emptySince=0
+    const start=Date.now()
+    const ready=await wait(()=>{
      const current=snapshot()
-     if(typeof current==='string')return current
+     if(typeof current==='string'){emptySince=0;return}
      const {grid,rows}=current
      if(rows.length>lines.length)throw Error('物资明细行数不一致')
-     if(!rows[i])return 'row'
-     if(grid.hs.length!==ready.headers.length||grid.hs.some((h,j)=>h!==ready.headers[j]))throw Error('明细表头已变化，已暂停：'+name)
-     const cells=all(rows[i],'td'),cell=cells[index]
-     const serial=cells[grid.hs.indexOf('序号')]
-     if(serial&&/^\d+$/.test(txt(serial))&&Number(txt(serial))!==i+1)throw Error('明细行序号不一致，已暂停')
-     if(!cell)return 'cell'
-     const headerField=all(grid.head,'thead th')[index]?.dataset.field
-     if(headerField!==field||field&&[cell,...all(cell,'[data-field]')].some(e=>e.dataset.field&&e.dataset.field!==field))throw Error('明细列与输入框不一致：'+name)
-     return cell
+     if(!rows[i]){
+      if(read||rows.length!==i||buttons(md,'添加').length!==1){emptySince=0;return}
+      // Require a stable empty slot, not just a blank frame during refresh.
+      if(!emptySince)emptySince=Date.now()
+      if(Date.now()-emptySince<250)return
+     }
+     return {columns:detailColumns(grid.head,line,contractUnit),add:!rows[i],headers:grid.hs}
+    },read?'发票物资明细行尚未加载':'发票物资明细表格或添加按钮尚未就绪',Math.min(20000,budget.remaining))
+    budget.remaining-=Math.max(0,Date.now()-start-350)
+    if(reopens&&firstCell){
+     checkTicket()
+     if(!blankDetail(md))throw Error('重开后发现已有明细内容，已停止并保留现场')
     }
-    await setTableCell(resolve,name,value,read,budget,choices[name])
+    if(ready.add)click(md,'添加')
+    for(const {index,field,name,value} of ready.columns){
+     const resolve:CellResolver=()=>{
+      const current=snapshot()
+      if(typeof current==='string')return current
+      const {grid,rows}=current
+      if(rows.length>lines.length)throw Error('物资明细行数不一致')
+      if(!rows[i])return 'row'
+      if(grid.hs.length!==ready.headers.length||grid.hs.some((h,j)=>h!==ready.headers[j]))throw Error('明细表头已变化，已暂停：'+name)
+      const cells=all(rows[i],'td'),cell=cells[index]
+      const serial=cells[grid.hs.indexOf('序号')]
+      if(serial&&/^\d+$/.test(txt(serial))&&Number(txt(serial))!==i+1)throw Error('明细行序号不一致，已暂停')
+      if(!cell)return 'cell'
+      const headerField=all(grid.head,'thead th')[index]?.dataset.field
+      if(headerField!==field||field&&[cell,...all(cell,'[data-field]')].some(e=>e.dataset.field&&e.dataset.field!==field))throw Error('明细列与输入框不一致：'+name)
+      return cell
+     }
+     await setTableCell(resolve,name,value,read,budget,choices[name])
+     firstCell=false
+    }
    }
+   await wait(()=>{
+    const current=snapshot()
+    if(typeof current==='string'||current.rows.length<lines.length)return
+    if(current.rows.length!==lines.length)throw Error('物资明细行数不一致')
+    return true
+   },'物资明细行数不一致',Math.min(10000,budget.remaining))
+   break
+  }catch(error){
+   // Only waitForTableCell creates this diagnostic, before any value write.
+   if(read||!firstCell||!(error instanceof Error)||!('cellDiagnostic' in error))throw error
+   Object.assign(error.cellDiagnostic as object,{reopens})
+   if(reopens>=DETAIL_REOPEN_LIMIT){
+    error.message+='（首次打开及重新打开 '+reopens+' 次均未成功）'
+    throw error
+   }
+   assertCurrent()
+   checkTicket()
+   const lifetime=windowLifetime(md)
+   const invoiceHost=d.nodeType===9?invoiceDoc.defaultView?.frameElement:d
+   if((invoiceHost&&lifetime.shell?.contains(invoiceHost))||!blankDetail(md)){
+    error.message+='；无法确认明细窗口为空，已停止自动重开'
+    throw error
+   }
+   try{closeDetailWindow(md,lifetime)}catch{
+    error.message+='；未找到唯一可用的明细关闭按钮，已停止自动重开'
+    throw error
+   }
+   await wait(()=>{guard();return lifetime.closed()&&!frameFor('/resoInfoDirRelTagList.html')&&!detailRoot(d)},'等待旧明细窗口完全关闭',10000)
+   reopens++
+   md=await openDetail(d,true,checkTicket)
   }
-  await wait(()=>{
-   const current=snapshot()
-   if(typeof current==='string'||current.rows.length<lines.length)return
-   if(current.rows.length!==lines.length)throw Error('物资明细行数不一致')
-   return true
-  },'物资明细行数不一致',Math.min(10000,budget.remaining))
  }
  // C5 saves the rows while keeping the detail window open. Close only this
  // window after observing a new save acknowledgement or committed row editors.
  const lifetime=windowLifetime(md)
  const closed=()=>lifetime.closed()
- const closeDetail=()=>{
-  const shell=lifetime.shell
-  const close=shell?all(shell,'a.dialog-win-close,[aria-label=关闭],[title=关闭],.el-dialog__headerbtn,.ivu-modal-close,.ant-modal-close,.mini-tools-close'):all(md,'[aria-label=关闭],[title=关闭],.el-dialog__headerbtn,.ivu-modal-close,.ant-modal-close,.mini-tools-close,.dialog-win-close')
-  one(close,'明细关闭按钮').click()
- }
+ const closeDetail=()=>closeDetailWindow(md,lifetime)
  if(read){
   if(buttons(md,'取消').length)click(md,'取消')
   else if(buttons(md,'关闭').length)click(md,'关闭')
   else closeDetail()
  }else{
   await wait(()=>!detailLoading(md)&&buttons(md,'保存').length===1,'发票物资明细保存按钮尚未就绪',15000)
+  if(reopens)checkTicket()
   const doc=md.nodeType===9?md as Document:(md as Element).ownerDocument
   const docs=[...new Set([document,doc,...nestedFrames().map(f=>frameDocument(f)).filter((d):d is Document=>!!d)])]
   const notices=()=>docs.flatMap(d=>all(d,'[role=status],[role=alert],.el-message,.ivu-message,.mini-messagebox,.ant-message,.c5-message,.c5-messagebox,.c5-alert'))

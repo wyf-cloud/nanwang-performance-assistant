@@ -269,6 +269,74 @@ async function c5Setup(html:string){
  await context.route(detailUrl,r=>r.fulfill({contentType:'text/html',body:html}))
  await prepare(layout(),true)
 }
+// Skip just the idle tail of a stuck window. The page's own click, close,
+// iframe mounting and save events still run on real browser timers.
+function stuckWindow(html:string,afterClick:string,failures=4,skipAfter=550){
+ return html.replace('<script>',`<script>
+  const host=window.top,open=host.opens=(host.opens||0)+1;
+  const box=window.frameElement.closest('.c5-dialog');
+  const close=box.querySelector('.dialog-win-close');
+  close.addEventListener('click',()=>{host.closes=(host.closes||0)+1},true);
+  document.querySelector('#append').addEventListener('click',()=>{host.adds=(host.adds||0)+1});
+  if(open<=${failures})document.addEventListener('click',function first(ev){
+    if(!ev.target.closest('tbody td'))return;
+    document.removeEventListener('click',first,true);
+    ${afterClick}
+    setTimeout(()=>{const now=host.Date.now;host.Date.now=()=>now()+20100},${skipAfter});
+  },true);
+ `)
+}
+describe('新增发票只重开空的明细子窗口',()=>{
+ const disappeared="body.innerHTML='<tr><td colspan=12>暂无数据</td></tr>';"
+ const counts=()=>page.evaluate(()=>{const w=window as any;return [w.opens,w.closes||0,w.adds,w.detailSaveCount||0]})
+ it.each([1,3])('目标行消失，第 %i 次重开恢复，发票保持且只保存一次',async failures=>{
+  await c5Setup(stuckWindow(persistentDetail(),disappeared,failures))
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await counts()).toEqual([failures+1,failures+1,failures+1,1])
+  expect(await controls()).toMatchObject(fields)
+  expect(await page.locator('iframe').count()).toBe(1)
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('首次加三次重开仍无行则停在第四个窗口，不重开外层、不点保存',async()=>{
+  await c5Setup(stuckWindow(persistentDetail(),disappeared))
+  const {failure}=await send(fields,[material],'台')
+  expect(failure?.cell).toMatchObject({reason:'row',reopens:3})
+  expect(failure?.message).toContain('重新打开 3 次')
+  expect(await counts()).toEqual([4,3,4,0])
+  expect(await controls()).toMatchObject(fields)
+  expect(await page.frame({url:detailUrl})!.locator('td[colspan]').innerText()).toBe('暂无数据')
+ })
+ it('空白行仍在但未挂载编辑框也可以重开',async()=>{
+  await c5Setup(stuckWindow(persistentDetail(),'body.rows[0].onclick=null;',1))
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await counts()).toEqual([2,2,2,1])
+ })
+ it('有其他明细值时不关闭，不丢弃已有内容',async()=>{
+  await c5Setup(stuckWindow(persistentDetail(),"body.rows[0].onclick=null;body.rows[0].cells[3].textContent='保留';"))
+  expect((await send(fields,[material],'台')).failure?.message).toContain('停止自动重开')
+  expect(await counts()).toEqual([1,0,1,0])
+ })
+ it('外层票号发生变化后停止，不去点另一张票的编辑按钮',async()=>{
+  await c5Setup(stuckWindow(persistentDetail(),disappeared+`parent.document.querySelector('[data-field="发票号码"]').value='changed';`))
+  expect((await send(fields,[material],'台')).failure?.message).toContain('发票号码已变化')
+  expect(await counts()).toEqual([1,0,1,0])
+ })
+ it('已填首格后第二格失效，保留已有录入，不重开',async()=>{
+  const html=persistentDetail().replace('row.replaceWith(edit);',"edit.cells[3].innerHTML='';row.replaceWith(edit);")
+  await c5Setup(stuckWindow(html,''))
+  expect((await send(fields,[material],'台')).failure?.message).toContain('规格型号 单元格未进入编辑状态')
+  expect(await counts()).toEqual([1,0,1,0])
+  expect(await page.frame({url:detailUrl})!.locator('tbody input').first().inputValue()).toBe(material['货物或应税劳务、服务名称'])
+ })
+ it('重开后平台返回已存在的行，停止添加和覆盖',async()=>{
+  const html=stuckWindow(persistentDetail(),disappeared,1).replace('const unpack=row=>',`if(open===2){
+   body.innerHTML='<tr><td></td><td>1</td><td>原有数据</td>'+'<td></td>'.repeat(9)+'</tr>';
+  } const unpack=row=>`)
+  await c5Setup(html)
+  expect((await send(fields,[material],'台')).failure?.message).toContain('重开后发现已有明细内容')
+  expect(await counts()).toEqual([2,1,1,0])
+ })
+})
 async function prepareDetailCheck(){
  await c5Setup(persistentDetail())
  await page.locator('#add').click()
@@ -381,7 +449,7 @@ describe('发票物资明细 C5 行编辑',()=>{
   html=html.replace('row.replaceWith(edit);',`row.replaceWith(edit);edit.cells[2].innerHTML='';
    const cell=edit.cells[2],external=document.createElement('input');
    external.type='text';external.style.cssText='position:fixed;left:0;top:0;width:1200px;height:900px;z-index:9999;box-sizing:border-box;background:white';document.body.append(external);external.focus();`)
-  await c5Setup(html)
+  await c5Setup(stuckWindow(html,''))
   const result=await send(fields,[material],'台')
   expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
  })
@@ -392,7 +460,7 @@ describe('发票物资明细 C5 行编辑',()=>{
   html=html.replace('row.replaceWith(edit);',`row.replaceWith(edit);edit.cells[2].innerHTML='';
    const cell=edit.cells[2],rect=cell.getBoundingClientRect(),external=document.createElement('select');
    external.innerHTML='<option>默认值</option><option>被错误填入</option>';external.style.cssText='position:fixed;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px;height:'+rect.height+'px;z-index:9999';document.body.append(external);external.focus();`)
-  await c5Setup(html)
+  await c5Setup(stuckWindow(html,''))
   const result=await send(fields,[material],'台')
   expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
   expect(await page.frame({url:detailUrl})!.locator('select').inputValue()).toBe('默认值')
@@ -475,7 +543,7 @@ describe('发票物资明细 C5 行编辑',()=>{
  })
  it('编辑器未出现时报告单元格名称与等待状态',async()=>{
   const html=c5Page().replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=()=>setTimeout(()=>{return;")
-  await c5Setup(html)
+  await c5Setup(stuckWindow(html,'',4,4100))
   const result=await send(fields,[material],'台')
   expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
   expect(result.failure?.cell?.reason).toBe('editor')
