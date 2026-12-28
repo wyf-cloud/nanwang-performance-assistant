@@ -49,6 +49,18 @@ it('新版预检聚合数据类型、重复记录、字典值和数字位数问�
  expect((await load(await annotated(await output(w),o.issues))).getWorksheet(tabs[0])!.getCell('C3').note).toBeTruthy()
 })
 
+it('E2002 按底层数值精度检查，并解释单元格格式只影响显示',async()=>{
+ const w=await valid(),s=w.getWorksheet(tabs[1])!
+ s.getCell('F3').value=5228.222
+ s.getCell('F3').numFmt='#,##0.00'
+ const issue=run(w).issues.find(x=>x.cell==='F3'&&x.code==='E2002')
+ expect(issue).toBeDefined()
+ expect(issue?.raw).toBe('5228.222')
+ expect(issue?.why).toContain('含 3 位小数')
+ expect(issue?.why).toContain('只影响显示效果')
+ expect(issue?.fix).toContain('修正底层数值')
+})
+
 it('发票物资明细单价最多保留4位小数',async()=>{
  const w=await valid(),s=w.getWorksheet(tabs[2])!
  s.getCell('F2').value=45964.6017
