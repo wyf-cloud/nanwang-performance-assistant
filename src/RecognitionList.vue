@@ -34,7 +34,10 @@ const projectContracts=computed(()=>new Set(selectable.value.filter(r=>r.kind===
 const selectedProjectContracts=computed(()=>new Set(selectable.value.filter(r=>r.kind==='contract'&&selected.value.has(r.document.path)).map(r=>r.document.projectPath)))
 const allOnPage=computed(()=>selectable.value.length>0&&selectable.value.filter(r=>r.kind==='invoice').every(r=>selected.value.has(r.document.path))&&[...projectContracts.value].every(p=>selectedProjectContracts.value.has(p)))
 watch([query,status,kind],()=>{collapsed.value=new Set();expanded.value=new Set()})
-watch(()=>props.records,()=>{expanded.value=new Set()})
+watch(()=>props.records,records=>{
+ const paths=new Set(records.map(record=>record.document.path))
+ expanded.value=new Set([...expanded.value].filter(path=>paths.has(path)))
+})
 function isOpen(key:string){return !collapsed.value.has(key)}
 function toggleNode(key:string){const next=new Set(collapsed.value);next.has(key)?next.delete(key):next.add(key);collapsed.value=next}
 function toggleRecord(record:Recognition,on:boolean){
@@ -102,4 +105,5 @@ function detail(path:string){const next=new Set(expanded.value);next.has(path)?n
 @media(max-width:700px){.invoice-review-action{align-items:flex-start;flex-direction:column}.invoice-review-action button{width:100%}.recognition-filters{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.result-search{grid-column:1/-1}.recognition-scroll{max-height:460px}.recognition-pagination{align-items:flex-start;flex-direction:column}.result-header{gap:12px}.recognition-info small{width:100%}}
 .recognition-info>span{display:flex;align-items:center;gap:6px}.recognition-info>span>svg{width:16px;color:var(--accent)}.recognition-tree-row td{padding:0!important;background:#f2f7f7;border-bottom:1px solid #ceddde}.recognition-tree-toggle{display:flex!important;justify-content:flex-start!important;padding:0 10px 0 var(--tree-indent)!important;align-items:center;gap:7px;width:100%;min-height:43px;border:0;background:transparent;color:var(--ink);text-align:left}.recognition-tree-toggle svg:first-child{width:15px;color:#6d8a92;flex:none}.recognition-tree-toggle svg:nth-child(2){width:17px;color:var(--accent);flex:none}.recognition-tree-toggle b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.recognition-tree-toggle small{color:var(--muted);font-size:11px;white-space:nowrap}.recognition-row .result-name{display:flex;align-items:center;gap:7px;min-width:0}.recognition-row .result-name>.recognition-branch{width:15px;height:1px;background:#c6d7da;flex:none}.recognition-row .result-name>svg{width:16px;color:#6d8790;flex:none}.recognition-table input[type=radio]{width:16px;height:16px;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}.recognition-table input:disabled{cursor:default}
 </style>
+
 
