@@ -316,6 +316,18 @@ async function collect(d:{names:string[],tags:string[],categories:string[]},stat
 }
 async function set(root:ParentNode,name:string,value:string,read=false,expected?:string[]){
  const match=(items:Item[])=>matchExactPlatformChoice(items,value,x=>x.text,name,expected)
+ if(root.nodeType===1&&(root as HTMLElement).matches(ctrl)){
+  await fillText(root as HTMLInputElement|HTMLTextAreaElement,name,value,read);return
+ }
+ if(root.nodeType===1&&(root as HTMLElement).matches('[contenteditable=true]')){
+  const e=root as HTMLElement,shown=e.innerText.trim()
+  if(equal(name,shown,value))return
+  if(read)throw Error(name+' 回读不一致，已暂停')
+  if(!enabled(e)||e.getAttribute('aria-readonly')==='true')throw Error(name+' 控件不可编辑，已暂停')
+  e.textContent=value
+  for(const ev of ['input','change','blur'])e.dispatchEvent(new e.ownerDocument.defaultView!.Event(ev,{bubbles:true}))
+  await wait(()=>equal(name,e.innerText.trim(),value),name+' 填写未生效',2000);return
+ }
  if(root.querySelector('input[type=radio],[role=radio]')){
   const item=match(radioItems(root));if(item.checked!())return
   if(read)throw Error(name+' 回读不一致，已暂停')
@@ -387,16 +399,35 @@ async function values(root:ParentNode,fields:Values,read=false,expected:Record<s
 function hasEditor(cell:HTMLElement){
  return all(cell,ctrl+','+comboSelector+',[role=radio],[contenteditable=true]').length>0
 }
-function clickLike(element:HTMLElement){
+function tableEditorRoot(cell:HTMLElement):HTMLElement|undefined{
+ if(hasEditor(cell))return cell
+ // C5 can mount the active inline editor in a body-level overlay instead of
+ // inside its td. Accept only the focused editor when its rendered area
+ // overlaps this exact cell, so a neighboring field cannot be mistaken for it.
+ const active=cell.ownerDocument.activeElement
+ const view=cell.ownerDocument.defaultView
+ if(!view||!(active instanceof view.HTMLElement)||!active.matches('input:not([type]),input[type=text],input[type=search],input[type=tel],input[type=email],input[type=url],input[type=number],textarea,[contenteditable=true]')||!visible(active)||!enabled(active))return
+ const a=cell.getBoundingClientRect(),b=active.getBoundingClientRect()
+ const overlapWidth=Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))
+ const overlapHeight=Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top))
+ const overlap=overlapWidth*overlapHeight
+ const cellArea=a.width*a.height,editorArea=b.width*b.height
+ if(cellArea<=0||editorArea<=0||overlap/cellArea<0.5||overlap/editorArea<0.5)return
+ return active
+}
+function clickLike(element:HTMLElement,detail=1){
  const view=element.ownerDocument.defaultView||window
  for(const [type,buttons] of [['pointerdown',1],['mousedown',1],['pointerup',0],['mouseup',0]] as const){
-  if(type.startsWith('pointer')&&typeof view.PointerEvent!=='undefined')element.dispatchEvent(new view.PointerEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,pointerId:1,pointerType:'mouse',isPrimary:true}))
-  else if(!type.startsWith('pointer'))element.dispatchEvent(new view.MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons}))
+  if(type.startsWith('pointer')&&typeof view.PointerEvent!=='undefined')element.dispatchEvent(new view.PointerEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,detail,pointerId:1,pointerType:'mouse',isPrimary:true}))
+  else if(!type.startsWith('pointer'))element.dispatchEvent(new view.MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,detail}))
  }
- element.click()
+ element.dispatchEvent(new view.MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view,button:0,buttons:0,detail}))
 }
 function doubleClickLike(element:HTMLElement){
  const view=element.ownerDocument.defaultView||window
+ // A dblclick is preceded by a second click. Dispatching dblclick alone is
+ // accepted by permissive fixtures but does not reproduce the C5 event path.
+ clickLike(element,2)
  element.dispatchEvent(new view.MouseEvent('dblclick',{bubbles:true,cancelable:true,composed:true,view,button:0,buttons:0,detail:2}))
 }
 function tableActivationTargets(cell:HTMLElement){
@@ -411,51 +442,52 @@ function tableActivationTargets(cell:HTMLElement){
 async function setTableCell(resolve:()=>HTMLElement|undefined,name:string,value:string,read:boolean,expected?:string[]){
  let cell=resolve()
  if(!cell)throw Error('缺失明细列 '+name)
- if(!hasEditor(cell)){
+ let editor=tableEditorRoot(cell)
+ if(!editor){
   if(read){
    // A collapsed row shows formatted values, not labels. Keep punctuation and spaces intact.
    if(!equal(name,cell.innerText.trim(),value))throw Error(name+' 回读不一致，已暂停')
    return
   }
   let activated=false
-  let lastCell=cell
   const activationDeadline=Date.now()+12_000
   for(const target of tableActivationTargets(cell)){
    const remaining=activationDeadline-Date.now()
    if(remaining<=0)break
-   const current=resolve();if(current&&hasEditor(current)){cell=current;activated=true;break}
-   if(current&&current!==lastCell)lastCell=current
-   clickLike(target)
-   // Some C5 grid columns enter inline editing only after a double-click.
-   // Observe the single-click result first so a delayed editor is not toggled closed.
+   const current=resolve(),currentEditor=current&&tableEditorRoot(current)
+   if(current&&currentEditor){cell=current;editor=currentEditor;activated=true;break}
+   const firstTarget=target.isConnected?target:(current&&tableActivationTargets(current)[0])
+   if(!firstTarget)continue
+   clickLike(firstTarget,1)
+   // Let the normal single-click transition render before trying a double-click.
    try{
-    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格未进入编辑状态',Math.min(900,remaining))
+    const state=await wait(()=>{const current=resolve(),root=current&&tableEditorRoot(current);return current&&root?{cell:current,editor:root}:undefined},name+' 单元格未进入编辑状态',Math.min(180,remaining))
+    cell=state.cell;editor=state.editor
     activated=true
     break
-   }catch(error){
-    lastCell=resolve()||lastCell
-    if(lastCell&&hasEditor(lastCell)){cell=lastCell;activated=true;break}
-   }
+   }catch{}
    const afterClickRemaining=activationDeadline-Date.now()
    if(afterClickRemaining<=0)break
-   doubleClickLike(target)
+   const afterClickCell=resolve(),afterClickEditor=afterClickCell&&tableEditorRoot(afterClickCell)
+   if(afterClickCell&&afterClickEditor){cell=afterClickCell;editor=afterClickEditor;activated=true;break}
+   const secondTarget=firstTarget.isConnected?firstTarget:(afterClickCell&&tableActivationTargets(afterClickCell)[0])
+   if(!secondTarget)continue
+   doubleClickLike(secondTarget)
    try{
-    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格双击后未进入编辑状态',Math.min(2600,afterClickRemaining))
+    const state=await wait(()=>{const current=resolve(),root=current&&tableEditorRoot(current);return current&&root?{cell:current,editor:root}:undefined},name+' 单元格双击后未进入编辑状态',Math.min(2600,afterClickRemaining))
+    cell=state.cell;editor=state.editor
     activated=true
     break
-   }catch(error){
-    lastCell=resolve()||lastCell
-    if(lastCell&&hasEditor(lastCell)){cell=lastCell;activated=true;break}
-   }
+   }catch{}
   }
   if(!activated)throw Error(name+' 单元格未进入编辑状态，平台未返回可编辑控件')
  }
  // Unlike a dropdown, the C5 invoice unit is a plain text field. Still enforce the workbook list.
- if(name==='单位'&&expected&&cell.querySelector('[data-field="itemUnit"] .c5-input input[type=text]')&&!combo(cell).length){
+ if(name==='单位'&&expected&&!combo(editor||cell).length&&(cell.querySelector('[data-field="itemUnit"] .c5-input input[type=text]')||!!editor&&editor!==cell&&editor.matches('input[type=text]'))){
   matchExactPlatformChoice(expected,value,v=>v,name)
   expected=undefined
  }
- await set(cell,name,value,read,expected)
+ await set(editor||cell,name,value,read,expected)
 }
 function detailColumns(head:HTMLElement,line:Values,contractUnit?:string){
  const headers=all(head,'thead th').map((th,index)=>({index,field:th.dataset.field,label:txt(th)}))

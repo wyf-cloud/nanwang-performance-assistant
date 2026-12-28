@@ -299,10 +299,56 @@ describe('发票物资明细 C5 行编辑',()=>{
   expect(await send(fields,[material],'台')).toEqual({data:true})
   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
  })
+  it('C5 requires a full double-click sequence and mounts the first editor outside its cell',async()=>{
+   let html=c5Page()
+   html=html.replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=event=>{window.clickTrace??=[];window.clickTrace.push({detail:event.detail,time:performance.now()});window.top.clickTrace=window.clickTrace};row.ondblclick=()=>{const recent=window.clickTrace||[],first=recent.at(-2),second=recent.at(-1);if(!first||!second||first.detail!==1||second.detail!==2||second.time-first.time>500)return;setTimeout(()=>{")
+   html=html.replace('},40);\n };\n document.querySelector', '},40);};\n };\n document.querySelector')
+   html=html.replace('row.replaceWith(edit);',`row.replaceWith(edit);edit.cells[2].innerHTML='';
+   const cell=edit.cells[2],rect=cell.getBoundingClientRect(),external=document.createElement('input');
+   external.type='text';external.style.cssText='position:fixed;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px;height:'+rect.height+'px;z-index:9999;box-sizing:border-box;background:white';document.body.append(external);external.focus();
+   external.addEventListener('change',()=>{cell.textContent=external.value;setTimeout(()=>external.remove(),0)});`)
+   const pageErrors:string[]=[]
+   page.on('pageerror',error=>pageErrors.push(error.message))
+   await c5Setup(html)
+   expect(await send(fields,[material],'台')).toEqual({data:true})
+   expect(pageErrors).toEqual([])
+   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+   expect(await page.evaluate(()=>(window as any).clickTrace.map((x:any)=>x.detail))).toEqual([1,2])
+   expect(await page.evaluate(()=>(window as any).clickTrace[1].time-(window as any).clickTrace[0].time)).toBeLessThan(500)
+  })
+ it('拒绝覆盖大范围且焦点错误的编辑器，避免写入无关控件',async()=>{
+  let html=c5Page()
+  html=html.replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=event=>{window.clickTrace??=[];window.clickTrace.push({detail:event.detail,time:performance.now()});window.top.clickTrace=window.clickTrace};row.ondblclick=()=>{const recent=window.clickTrace||[],first=recent.at(-2),second=recent.at(-1);if(!first||!second||first.detail!==1||second.detail!==2||second.time-first.time>500)return;setTimeout(()=>{")
+  html=html.replace('},40);\n };\n document.querySelector', '},40);};\n };\n document.querySelector')
+  html=html.replace('row.replaceWith(edit);',`row.replaceWith(edit);edit.cells[2].innerHTML='';
+   const cell=edit.cells[2],external=document.createElement('input');
+   external.type='text';external.style.cssText='position:fixed;left:0;top:0;width:1200px;height:900px;z-index:9999;box-sizing:border-box;background:white';document.body.append(external);external.focus();`)
+  await c5Setup(html)
+  const result=await send(fields,[material],'台')
+  expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
+ })
+ it('外置下拉控件不会被当成文本框写入',async()=>{
+  let html=c5Page()
+  html=html.replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=event=>{window.clickTrace??=[];window.clickTrace.push({detail:event.detail,time:performance.now()});window.top.clickTrace=window.clickTrace};row.ondblclick=()=>{const recent=window.clickTrace||[],first=recent.at(-2),second=recent.at(-1);if(!first||!second||first.detail!==1||second.detail!==2||second.time-first.time>500)return;setTimeout(()=>{")
+  html=html.replace('},40);\n };\n document.querySelector', '},40);};\n };\n document.querySelector')
+  html=html.replace('row.replaceWith(edit);',`row.replaceWith(edit);edit.cells[2].innerHTML='';
+   const cell=edit.cells[2],rect=cell.getBoundingClientRect(),external=document.createElement('select');
+   external.innerHTML='<option>默认值</option><option>被错误填入</option>';external.style.cssText='position:fixed;left:'+rect.left+'px;top:'+rect.top+'px;width:'+rect.width+'px;height:'+rect.height+'px;z-index:9999';document.body.append(external);external.focus();`)
+  await c5Setup(html)
+  const result=await send(fields,[material],'台')
+  expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
+  expect(await page.frame({url:detailUrl})!.locator('select').inputValue()).toBe('默认值')
+ })
  it('服务名称单元格异步进入 contenteditable 编辑态后继续填写',async()=>{
   const oldMarkup=`edit.cells[i+2].innerHTML='<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
   const newMarkup=`edit.cells[i+2].innerHTML=key==='itemName'?'<div data-field="'+key+'"><div contenteditable="true"></div></div>':'<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
   await c5Setup(c5Page().replace(oldMarkup,newMarkup))
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('单击后的编辑器延迟超过短观察窗口时仍等待真实状态',async()=>{
+  const html=c5Page().replace('},40);', '},260);')
+  await c5Setup(html)
   expect(await send(fields,[material],'台')).toEqual({data:true})
   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
  })
