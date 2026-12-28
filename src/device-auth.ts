@@ -35,7 +35,7 @@ export async function authenticateBoundDevice(accessToken:string,diagnostic?:Dia
  if(challengeId!==expectedId)throw Error('服务器返回的设备认证挑战不一致。')
  diagnostic?.('设备挑战格式检查','ok',{transport:'local-protocol'})
  const deadline=Date.now()+Math.max(1000,Math.min(expiresInMs,90_000))
- let cancelled=signal?.aborted===true,pollCount=0
+ let cancelled=signal?.aborted===true,pollCount=0,retryDelay=250
  const cancel=()=>{cancelled=true}
  signal?.addEventListener('abort',cancel,{once:true})
  const prompt={url:`nanwang-connector://device-login?v=2&challenge=${encodeURIComponent(challenge)}&challengeId=${challengeId}`,confirmationCode:challengeId.slice(0,6).toUpperCase(),expiresAt:deadline,cancel}
@@ -45,7 +45,7 @@ export async function authenticateBoundDevice(accessToken:string,diagnostic?:Dia
  try{
   while(Date.now()<deadline){
    if(cancelled)throw Error('已取消本机设备验证。')
-   const result=await invoke<{status:'pending'|'verified'|'failed',sessionToken?:string,expiresAt?:string,error?:string}>({action:'status',challengeId},accessToken)
+   const result=await invoke<{status:'pending'|'verified'|'failed',sessionToken?:string,expiresAt?:string,error?:string,retryAfterMs?:number}>({action:'status',challengeId},accessToken)
    pollCount++
    if(cancelled)throw Error('已取消本机设备验证。')
    if(result.status==='verified'){
@@ -55,7 +55,9 @@ export async function authenticateBoundDevice(accessToken:string,diagnostic?:Dia
     return result
    }
    if(result.status==='failed')throw Error(result.error||'设备认证失败')
-   await sleep(850)
+   const serverDelay=typeof result.retryAfterMs==='number'&&Number.isFinite(result.retryAfterMs)?result.retryAfterMs:retryDelay
+   await sleep(Math.max(100,Math.min(2_000,serverDelay)))
+   retryDelay=Math.min(2_000,Math.round(retryDelay*1.5))
   }
   throw Error('本机设备验证超时，请点击“打开本机连接器”，核对确认码并在连接器中确认。请安装 1.14.1 或更高版本。')
  }catch(e){

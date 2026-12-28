@@ -39,9 +39,11 @@ export async function waitForStablePage(
  options:PageReadinessOptions={}
 ):Promise<PageReadinessResult>{
  const timeout=options.timeoutMs??PAGE_TRANSITION_TIMEOUT_MS,interval=options.intervalMs??PAGE_TRANSITION_POLL_MS,required=options.stableSamples??PAGE_TRANSITION_STABLE_SAMPLES
- const now=options.now??Date.now,delay=options.sleep??sleep,start=now();let matched=false,stable=0,lastToken='';let lastPage:Info|undefined
+ const now=options.now??Date.now,delay=options.sleep??sleep,start=now();let matched=false,stable=0,lastToken='';let lastPage:Info|undefined;let first=true
  while(now()-start<timeout){
-  await delay(interval)
+  // Inspect immediately. The poll interval is only used between unsuccessful
+  // readiness samples, so a page that is already ready can proceed at once.
+  if(!first)await delay(interval);first=false
   const sample=await read(),page=sample?.page
   if(!page||sample?.tabId==null){stable=0;lastToken='';continue}
   // A blank id is a short-lived navigation state. A non-empty different id is a real switch.
@@ -49,7 +51,7 @@ export async function waitForStablePage(
   if(page.page!==expected.page){stable=0;lastToken='';continue}
   matched=true;lastPage=page
   if(!page.editable||page.ready!==true){stable=0;lastToken='';continue}
-   const token=JSON.stringify([sample.tabId,page.page,page.id,page.ready])
+   const token=JSON.stringify([sample.tabId,page.page,page.id,page.ready,page.readiness])
   stable=token===lastToken?stable+1:1;lastToken=token
   if(stable>=required)return {page,tabId:sample.tabId,token}
  }

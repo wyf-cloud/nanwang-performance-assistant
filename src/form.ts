@@ -11,7 +11,32 @@ const txt=(e:Element)=>flat((e as HTMLElement).innerText||e.textContent||'')
 const visible=(e:Element)=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'
 const all=(root:ParentNode,q:string)=>Array.from(root.querySelectorAll<HTMLElement>(q)).filter(visible)
 function one<T>(xs:T[],name:string):T{if(xs.length!==1)throw Error(`${name} 匹配到 ${xs.length} 项，需核对页面`);return xs[0]}
-async function wait<T>(fn:()=>T,name:string,ms=10000){const start=Date.now();while(Date.now()-start<ms){const ok=fn();if(ok)return ok;await sleep(110)}throw Error(name+'，等待超时，请检查页面状态')}
+/**
+ * Wait for a state transition. DOM mutations wake the check immediately. A
+ * bounded pulse remains as a fallback for widgets that update internal state
+ * without changing the DOM. The timeout is only a safety boundary and never a
+ * reason to advance to the next operation.
+ */
+async function wait<T>(fn:()=>T|undefined,name:string,ms=10000):Promise<T>{
+ const start=Date.now(),deadline=start+ms
+ let result:T|undefined
+ const check=()=>{try{const value=fn();if(value){result=value;return true}}catch(error){throw error}return false}
+ if(check())return result as T
+ while(Date.now()<deadline){
+  let resolveWake!:()=>void
+  const wake=new Promise<void>(resolve=>{resolveWake=resolve})
+  const observers:MutationObserver[]=[]
+  const observe=(doc:Document)=>{const observer=new MutationObserver(()=>resolveWake());observer.observe(doc,{subtree:true,childList:true,attributes:true,characterData:true});observers.push(observer)}
+  observe(document)
+  for(const frame of nestedFrames())if(frame.contentDocument&&frame.contentDocument!==document)observe(frame.contentDocument)
+  const remaining=Math.max(1,deadline-Date.now())
+  const pulse=setTimeout(resolveWake,Math.min(300,remaining))
+  try{await Promise.race([wake,new Promise<void>(resolve=>setTimeout(resolve,remaining))])}
+  finally{clearTimeout(pulse);observers.forEach(observer=>observer.disconnect())}
+  if(check())return result as T
+ }
+ throw Error(name+'，等待超时，请检查页面状态')
+}
 const dialogSelector='[role=dialog],dialog[open],.el-dialog,.ivu-modal,.ant-modal,.mini-window,.vxe-modal--box,.c5-dialog'
 const pageLoadingSelector='.el-loading-mask,.ivu-loading,.ivu-spin,.ant-spin-spinning,.vxe-loading,.layui-layer-loading,[aria-busy=true],.is-loading,.loading,.loading-mask'
 const coreEditFields=['合同名称','产品型号','销售数量','计量单位','合同金额（万元）','业绩类型','业主单位类别']
@@ -239,10 +264,10 @@ async function withMenu<T>(root:ParentNode,name:string,fn:(items:Item[])=>T|Prom
    if(els.some(x=>x.closest('.el-select-v2__wrapper,.rc-virtual-list-holder,.virtual-list,[data-virtualized=true]')||Number(x.getAttribute('aria-setsize'))>els.length))throw Error(name+' 为分段加载列表，请核对完整选项')
    return els.filter(x=>enabled(x)&&labelText(x)&&!placeholder.test(labelText(x))).map(el=>({text:labelText(el),el}))
   }
-  let last='';items=await wait(()=>{const current=scan(),key=JSON.stringify(current.map(x=>x.text));if(current.length&&last===key)return current;last=key;return null},name+' 尚未显示完整选项',2500)
+  let last='';items=await wait(()=>{const current=scan(),key=JSON.stringify(current.map(x=>x.text));if(current.length&&last===key)return current;last=key;return undefined},name+' 尚未显示完整选项',2500)
   const result=await fn(items);chosen=select;return result
  }finally{
-  if(!chosen&&!open&&(wasOpen()||items.some(x=>visible(x.el))||all(document,optionSelector).some(x=>!before.has(x)))){target.click();await sleep(120)}
+  if(!chosen&&!open&&(wasOpen()||items.some(x=>visible(x.el))||all(document,optionSelector).some(x=>!before.has(x)))){target.click();await wait(()=>!wasOpen()&&!all(document,optionSelector).some(x=>!before.has(x))?true:undefined,'下拉菜单尚未关闭',1000).catch(()=>undefined)}
  }
 }
 function optionText(items:Item[],name:string){return assertPlatformList(name,items.map(x=>x.text))}
@@ -304,6 +329,16 @@ async function set(root:ParentNode,name:string,value:string,read=false,expected?
   if(e.disabled)throw Error(name+' 控件不可编辑，已暂停')
   e.selectedIndex=opt.index;for(const ev of ['input','change','blur'])e.dispatchEvent(new (e.ownerDocument.defaultView!.Event)(ev,{bubbles:true}));await wait(()=>opt.selected,name+' 选择未生效',2000);return
  }
+ const editable=all(root,'[contenteditable=true]')
+ if(editable.length){
+  const e=one(editable,name),shown=e.innerText.trim()
+  if(equal(name,shown,value))return
+  if(read)throw Error(name+' 回读不一致，已暂停')
+  if(!enabled(e)||e.getAttribute('aria-readonly')==='true')throw Error(name+' 控件不可编辑，已暂停')
+  e.textContent=value
+  for(const ev of ['input','change','blur'])e.dispatchEvent(new e.ownerDocument.defaultView!.Event(ev,{bubbles:true}))
+  await wait(()=>equal(name,e.innerText.trim(),value),name+' 填写未生效',2000);return
+ }
  const combos=combo(root)
  if(combos.length){
   const e=one(combos,name),ok=()=>platformChoiceKey(name,comboValue(root,e))===platformChoiceKey(name,value)
@@ -350,7 +385,24 @@ async function values(root:ParentNode,fields:Values,read=false,expected:Record<s
 }
 // C5 activates a whole row and can replace the original cells while mounting editors.
 function hasEditor(cell:HTMLElement){
- return all(cell,ctrl+','+comboSelector+',[role=radio]').length>0
+ return all(cell,ctrl+','+comboSelector+',[role=radio],[contenteditable=true]').length>0
+}
+function clickLike(element:HTMLElement){
+ const view=element.ownerDocument.defaultView||window
+ for(const [type,buttons] of [['pointerdown',1],['mousedown',1],['pointerup',0],['mouseup',0]] as const){
+  if(type.startsWith('pointer')&&typeof view.PointerEvent!=='undefined')element.dispatchEvent(new view.PointerEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons,pointerId:1,pointerType:'mouse',isPrimary:true}))
+  else if(!type.startsWith('pointer'))element.dispatchEvent(new view.MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view,button:0,buttons}))
+ }
+ element.click()
+}
+function tableActivationTargets(cell:HTMLElement){
+ const candidates=[
+  cell.querySelector<HTMLElement>(':scope > .table-empty'),
+  cell.querySelector<HTMLElement>(':scope > [data-field]'),
+  cell.querySelector<HTMLElement>(':scope > div'),
+  cell
+ ].filter((e):e is HTMLElement=>!!e&&visible(e)&&enabled(e))
+ return [...new Set(candidates)]
 }
 async function setTableCell(resolve:()=>HTMLElement|undefined,name:string,value:string,read:boolean,expected?:string[]){
  let cell=resolve()
@@ -361,8 +413,25 @@ async function setTableCell(resolve:()=>HTMLElement|undefined,name:string,value:
    if(!equal(name,cell.innerText.trim(),value))throw Error(name+' 回读不一致，已暂停')
    return
   }
-  cell.click()
-  cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格未进入编辑状态',3000)
+  let activated=false
+  let lastCell=cell
+  const activationDeadline=Date.now()+12_000
+  for(const target of tableActivationTargets(cell)){
+   const remaining=activationDeadline-Date.now()
+   if(remaining<=0)break
+   const current=resolve();if(current&&hasEditor(current)){cell=current;activated=true;break}
+   if(current&&current!==lastCell)lastCell=current
+   clickLike(target)
+   try{
+    cell=await wait(()=>{const current=resolve();return current&&hasEditor(current)?current:undefined},name+' 单元格未进入编辑状态',Math.min(3500,remaining))
+    activated=true
+    break
+   }catch(error){
+    lastCell=resolve()||lastCell
+    if(lastCell&&hasEditor(lastCell)){cell=lastCell;activated=true;break}
+   }
+  }
+  if(!activated)throw Error(name+' 单元格未进入编辑状态，平台未返回可编辑控件')
  }
  // Unlike a dropdown, the C5 invoice unit is a plain text field. Still enforce the workbook list.
  if(name==='单位'&&expected&&cell.querySelector('[data-field="itemUnit"] .c5-input input[type=text]')&&!combo(cell).length){
@@ -428,7 +497,7 @@ function attachmentScope(g:HTMLElement):HTMLElement|null{
 }
 const ATTACHMENT_RETRY_DELAYS_MS=[500,1000,2000]
 const ATTACHMENT_RETRY_LIMIT=ATTACHMENT_RETRY_DELAYS_MS.length
-const attachmentRowSelector='.wu-container .file-list,.el-upload-list__item,.ivu-upload-list-file,.ant-upload-list-item'
+const attachmentRowSelector='.wu-container .file-list,.el-upload-list__item,.ivu-upload-list-file,.ant-upload-list-item,.files'
 function attachmentState(scope:HTMLElement,names:string[]){
  const failed=all(scope,'.upload-error,.is-fail,.is-error')
  const busy=all(scope,'[aria-busy=true],.is-uploading,.upload-waiting,.upload-prepare,.upload-percent,.upload-merage').length>0||/上传中|正在上传/.test(scope.innerText)
@@ -500,7 +569,7 @@ async function attachments(root:ParentNode,sets:Record<string,File[]|string[]>,r
  if(!read&&!fs.length)throw Error(key+' 文件为空，已暂停')
  await wait(()=>attachmentGroup(root,key),key+' 控件尚未加载或页面正在重绘',10000)
  if(!read){
-  const target=await wait(()=>{const g=attachmentGroup(root,key);const scope=g&&attachmentScope(g);return scope&&scope.querySelector('input[type=file]')?scope:null},key+' 文件选择控件尚未加载',10000)
+  const target=await wait(()=>{const g=attachmentGroup(root,key);const scope=g&&attachmentScope(g);return scope&&scope.querySelector('input[type=file]')?scope:undefined},key+' 文件选择控件尚未加载',10000)
   if(target.querySelector(attachmentItemSelector))throw Error(key+' 当前控件已有附件，已暂停')
   const input=one(Array.from(target.querySelectorAll<HTMLInputElement>('input[type=file]')),key)
   if(input.disabled)throw Error(key+' 控件不可编辑，已暂停')
@@ -569,17 +638,16 @@ function listRow(target:ContractLocator){
 async function lookupContract(target:ContractLocator){
  const href=location.href
  let previous='',stable=0
- // Observe only; opening, saving and uploading are never retried.
- for(let i=0;i<16;i++){
-  if(i)await sleep(400)
+ // Observe the rendered list until the same complete snapshot is confirmed.
+ const result=await wait(()=>{
   if(location.href!==href||dialogs().length)throw Error('合同列表已切换，请重新连接')
-  if(!info().ready){stable=0;continue}
+  if(!info().ready){stable=0;return undefined}
   unfiltered('合同名称')
   const snapshot=JSON.stringify(records('合同名称').map(r=>['合同名称',...identityFields].map(r.at)))
   stable=snapshot===previous?stable+1:1;previous=snapshot
-  if(stable===3)return !!listRow(target)
- }
- throw Error('合同列表尚未稳定，已暂停查重，请刷新后重新连接')
+  return stable>=3?{found:!!listRow(target)}:undefined
+ },'合同列表尚未稳定，已暂停查重，请刷新后重新连接',10_000)
+ return result.found
 }
 // Ready controls can precede their values. Re-resolve after every redraw and
 // require simultaneous matches; never call set(), open a menu or dispatch events here.

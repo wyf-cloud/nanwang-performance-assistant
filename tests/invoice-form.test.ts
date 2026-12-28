@@ -287,6 +287,25 @@ describe('发票物资明细 C5 行编辑',()=>{
   expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([])
   expect(await page.locator('iframe').count()).toBe(0)
  })
+ it('单元格自身不接收点击时，改点可见编辑热区后继续填写',async()=>{
+  const html=c5Page().replace("row.onclick=()=>setTimeout(()=>{", "row.querySelector('.table-empty').onclick=()=>setTimeout(()=>{")
+  await c5Setup(html)
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('服务名称单元格异步进入 contenteditable 编辑态后继续填写',async()=>{
+  const oldMarkup=`edit.cells[i+2].innerHTML='<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
+  const newMarkup=`edit.cells[i+2].innerHTML=key==='itemName'?'<div data-field="'+key+'"><div contenteditable="true"></div></div>':'<div data-field="'+key+'"><div class="c5-input"><input type="text"></div></div>'`
+  await c5Setup(c5Page().replace(oldMarkup,newMarkup))
+  expect(await send(fields,[material],'台')).toEqual({data:true})
+  expect(await page.evaluate(()=>(window as any).detailValues)).toEqual([c5Labels.map(k=>material[k as keyof typeof material])])
+ })
+ it('编辑器未出现时报告单元格名称与等待状态',async()=>{
+  const html=c5Page().replace("row.onclick=()=>setTimeout(()=>{", "row.onclick=()=>setTimeout(()=>{return;")
+  await c5Setup(html)
+  const result=await send(fields,[material],'台')
+  expect(result.failure?.message).toContain('货物或应税劳务、服务名称 单元格未进入编辑状态')
+ })
  it.each([['面','itemCountUnit','单位换算'],['台','unknown','匹配到 2 项']])('单位或列有歧义时在新增前暂停 %s %s',async(unit,key,reason)=>{
   await c5Setup(c5Page(undefined,key))
   expect((await send(fields,[material],unit)).failure?.message).toContain(reason)

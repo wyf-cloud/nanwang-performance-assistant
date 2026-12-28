@@ -13,12 +13,12 @@ describe('稳定的页面切换与加载等待',()=>{
  it('忽略跳转和加载中的中间状态，等核心表单准备好并连续稳定后继续',async()=>{
   const c=clock(),samples=[undefined,{page:ready({ready:false}),tabId:2},{page:ready(),tabId:2},{page:ready(),tabId:2},{page:ready(),tabId:2}]
   const result=await waitForStablePage(async()=>samples.shift(),{page:'edit',id:'application'},{...c,timeoutMs:2000,intervalMs:100,stableSamples:3})
-  expect(result.tabId).toBe(2);expect(c.now()).toBe(500)
+  expect(result.tabId).toBe(2);expect(c.now()).toBe(400)
  })
  it('页面短暂 ready 后再次进入加载时重新计数',async()=>{
   const c=clock(),samples=[ready(),ready({ready:false}),ready(),ready(),ready()]
   const result=await waitForStablePage(async()=>({page:samples.shift(),tabId:7}),{page:'edit',id:'application'},{...c,timeoutMs:1500,intervalMs:100,stableSamples:2})
-  expect(result.tabId).toBe(7);expect(c.now()).toBe(400)
+  expect(result.tabId).toBe(7);expect(c.now()).toBe(300)
  })
  it('目标页已到达但核心表单仍未就绪时区分加载超时',async()=>{
   const c=clock();await expect(waitForStablePage(async()=>({page:ready({ready:false}),tabId:7}),{page:'edit',id:'application'},{...c,timeoutMs:1000,intervalMs:250})).rejects.toThrow(/页面已切换但加载未完成，已等待1秒/)
@@ -29,7 +29,7 @@ describe('稳定的页面切换与加载等待',()=>{
  it('导航中申请标识短暂为空时继续等待，恢复后再确认稳定',async()=>{
   const c=clock(),samples=[ready({id:''}),ready({id:'application'}),ready({id:'application'})]
   const result=await waitForStablePage(async()=>({page:samples.shift(),tabId:7}),{page:'edit',id:'application'},{...c,timeoutMs:500,intervalMs:100,stableSamples:2})
-  expect(result.page.id).toBe('application');expect(c.now()).toBe(300)
+  expect(result.page.id).toBe('application');expect(c.now()).toBe(200)
  })
  it('申请身份变化停止，但申报品类变化继续等待稳定',async()=>{
   const c=clock()
@@ -41,14 +41,14 @@ describe('稳定的页面切换与加载等待',()=>{
  it('品类编码连续变化或为空时不阻断列表稳定采样',async()=>{
   const c=clock(),samples=['OLD','','NEW'].map(code=>({page:ready({page:'list',code}),tabId:7}))
   const result=await waitForStablePage(async()=>samples.shift(),{page:'list',id:'application'},{...c,timeoutMs:400,intervalMs:100,stableSamples:3})
-  expect(result.page.code).toBe('NEW');expect(c.now()).toBe(300)
+  expect(result.page.code).toBe('NEW');expect(c.now()).toBe(200)
  })
  it('首次超时后重试重新建立采样状态并在页面就绪后继续',async()=>{
   const first=clock()
   await expect(waitForStablePage(async()=>({page:ready({ready:false}),tabId:7}),{page:'edit',id:'application'},{...first,timeoutMs:500,intervalMs:250})).rejects.toThrow(/加载未完成/)
   const second=clock(),samples=[ready(),ready(),ready()]
   const result=await waitForStablePage(async()=>({page:samples.shift(),tabId:7}),{page:'edit',id:'application'},{...second,timeoutMs:1000,intervalMs:100,stableSamples:3})
-  expect(result.tabId).toBe(7);expect(second.now()).toBe(300)
+  expect(result.tabId).toBe(7);expect(second.now()).toBe(200)
  })
  it('即使当前仍是过渡页，申请身份改变也立即停止',async()=>{
   const c=clock();await expect(waitForStablePage(async()=>({page:ready({page:'list',id:'other'}),tabId:7}),{page:'edit',id:'application'},{...c,timeoutMs:500,intervalMs:100})).rejects.toThrow(/申请已改变/)
@@ -56,7 +56,7 @@ describe('稳定的页面切换与加载等待',()=>{
  it('切换到新标签页后重置稳定计数',async()=>{
   const c=clock(),samples=[{page:ready(),tabId:2},{page:ready(),tabId:3},{page:ready(),tabId:3}]
   const result=await waitForStablePage(async()=>samples.shift(),{page:'edit',id:'application'},{...c,timeoutMs:1500,intervalMs:100,stableSamples:2})
-  expect(result.tabId).toBe(3);expect(c.now()).toBe(300)
+  expect(result.tabId).toBe(3);expect(c.now()).toBe(200)
  })
 })
 
@@ -92,7 +92,7 @@ describe('导航同时检查来源页与目标页',()=>{
  it('缺失采样后重新累计连续稳定次数',async()=>{
   const c=clock(),samples=[{page:ready(),tabId:2},undefined,{page:ready(),tabId:2},{page:ready(),tabId:2}]
   await waitForStablePage(async()=>samples.shift(),{page:'edit',id:'application'},{...c,timeoutMs:1000,intervalMs:100,stableSamples:2})
-  expect(c.now()).toBe(400)
+  expect(c.now()).toBe(300)
  })
  it('超时信息包含缺失字段与活动遮罩，排查时区分具体条件',async()=>{
   const c=clock()

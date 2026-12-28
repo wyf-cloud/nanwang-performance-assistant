@@ -96,7 +96,16 @@ async function refresh(start=false) {
         worker.stdout.on('data',chunk=>log(String(chunk).trim()))
         worker.stderr.on('data',chunk=>log(String(chunk).trim()))
         worker.once('exit',code=>{worker=null;log('本机服务已退出，退出码 '+code);if(window&&!window.isDestroyed()) publish({kind:'offline',title:'本机服务已断开',message:'点击“重新检查连接”重试，或查看运行日志。'})})
-        for(let i=0;i<20&&result.kind==='offline';i++){await new Promise(resolve=>setTimeout(resolve,250));result=await probe()}
+        // Startup is driven by the service health state. Keep retrying while
+        // the child is alive and health is transiently offline or timed out.
+        // The deadline is only a safety boundary, never a success condition.
+        const startupDeadline=Date.now()+15_000
+        let retryDelay=100
+        while(worker&&Date.now()<startupDeadline&&(result.kind==='offline'||result.kind==='timeout')){
+          await new Promise(resolve=>setTimeout(resolve,retryDelay))
+          result=await probe()
+          retryDelay=Math.min(750,Math.round(retryDelay*1.5))
+        }
       }
     }
     if(result.kind==='ready') return publish({...result,title:'本机连接正常',message:'已准备就绪。点击“打开官网”，登录后即可使用业绩助手。'})
