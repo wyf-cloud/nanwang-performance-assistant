@@ -14,6 +14,20 @@ function fixture(options:{existing?:boolean,failAt?:string,pauseAt?:string}={}){
  return {jobs,port,updates,calls,events,progress:()=>p}
 }
 describe('真实执行器驱动进度顺序',()=>{
+ it('试验中途暂停不触发重开或补写，不提前计入已核对发票',async()=>{
+  const f=fixture({pauseAt:'check-persistence'})
+  await expect(execute(f.port,f.jobs,false,f.jobs,true)).rejects.toThrow(DraftPauseError)
+  expect(f.calls.at(-1)).toBe('back')
+  expect(f.progress().status).toBe('paused')
+  expect(progressTotals(f.progress())).toMatchObject({completedContracts:0,completedInvoices:0})
+ })
+ it('仅核对模式即使收到试验标记也不写入或多次打开',async()=>{
+  const f=fixture({existing:true})
+  await execute(f.port,f.jobs,true,f.jobs,true)
+  expect(f.calls.filter(op=>['contract','invoice','save','confirmInvoice'].includes(op))).toEqual([])
+  expect(f.calls.filter(op=>op==='open')).toHaveLength(2)
+  expect(f.updates.some(u=>u.phase==='check-persistence')).toBe(false)
+ })
  it('多合同多发票新增完整执行，完成只在返回列表后产生',async()=>{
   const f=fixture();await execute(f.port,f.jobs)
   expect(progressTotals(f.progress())).toMatchObject({contracts:2,invoices:3,completedContracts:2,completedInvoices:3,percent:99})

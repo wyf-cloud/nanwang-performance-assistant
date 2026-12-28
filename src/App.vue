@@ -28,6 +28,8 @@ const legacyImportAvailable=ref(false)
 const library=ref(''),page=ref(0),root=shallowRef<Root>(),config=ref<Config>(defaults())
 const out=shallowRef<Result>(),busy=ref(''),error=ref(''),tip=ref(''),restoreWarning=ref(''),record=ref(''),filter=ref(''),level=ref(''),sheet=ref(''),limit=ref(100),section=ref(''),binding=shallowRef<Binding>(),jobs=shallowRef<Job[]>([]),events=ref<EventRow[]>([]),mode=ref('录入所有合同'),running=ref(false),paused=ref(false),current=ref(''),selected=ref(''),ready=ref(false),reviewNotes=ref<Record<string,string>>({}),activeJob=ref(''),marked=ref(''),history=ref<any[]>([])
 const progress=shallowRef<DraftProgress>(),progressStorageWarning=ref(''),progressRunFilter=ref('')
+const trialDirectReturn=ref(false)
+watch([binding,mode],()=>{trialDirectReturn.value=false})
 let ownsProgress=false
 const plain=<T,>(x:T):T=>JSON.parse(JSON.stringify(x))
 const stats=computed(()=>out.value?totals(out.value):[0,0,0])
@@ -274,13 +276,15 @@ function link(){void act('连接当前申报页',async()=>{
 })}
 
 function start(){if(blocked.value||!binding.value||!jobs.value.length)return;void act('准备录入',async()=>{const o=out.value!,b=binding.value!,key=scopeKey(b,config.value),verifyOnly=mode.value==='仅核对',batch=batchKey(o),todo:Job[]=[];for(const j of jobs.value){const done=await db.read('done:'+key+j.yj);if(mode.value==='录入选中的合同'?j.yj===selected.value:verifyOnly||mode.value==='录入所有合同'||done!==batch)todo.push(j)}if(!todo.length)throw Error('没有剩余任务，可选仅核对')
- await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
+ const trial=!verifyOnly&&trialDirectReturn.value
+ await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}${trial?'本次将跳过合同页二次保存。首份有新增发票的合同将返回列表后重新打开，核对通过才继续；若平台未保留发票，需核实并补录。':''}`)
+ trialDirectReturn.value=false
  paused.value=false;running.value=true;ownsProgress=false;progressStorageWarning.value='';progressRunFilter.value='';busy.value='重新核对文件指纹'
  progress.value=createProgress(todo,key,mode.value,crypto.randomUUID())
  const runStartedAt=new Date(progress.value.startedAt).toISOString()
  await nextTick();document.querySelector('.draft-progress-panel')?.scrollIntoView({behavior:'smooth',block:'start'})
  try{
-  await run(root.value!,plain(config.value),o,b,todo,()=>disposed||paused.value||!auth.isActive.value||auth.user.value?.id!==accountId,e=>{events.value.unshift(e);current.value=e.contract+' / '+e.item+' · '+e.state;busy.value=current.value},library.value,verifyOnly,updateProgress,progress.value.runId)
+  await run(root.value!,plain(config.value),o,b,todo,()=>disposed||paused.value||!auth.isActive.value||auth.user.value?.id!==accountId,e=>{events.value.unshift(e);current.value=e.contract+' / '+e.item+' · '+e.state;busy.value=current.value},library.value,verifyOnly,updateProgress,progress.value.runId,trial)
   progress.value=finishProgress(progress.value);await persistProgress()
    const cloudSummary={libraryName:library.value,taskType:verifyOnly?'verification':'draft-entry',status:progress.value.status==='completed'?'completed' as const:'attention' as const,totalCount:todo.length,successCount:progress.value.jobs.filter(job=>job.status==='completed').length,failedCount:progress.value.jobs.filter(job=>job.status!=='completed').length,startedAt:runStartedAt,finishedAt:new Date().toISOString(),errorSummary:progress.value.status==='completed'?undefined:'任务结束前仍有项目需要核对。'}
    void auth.writeTaskSummary(cloudSummary)
@@ -335,6 +339,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div v-if="entryStatus.reasons.length&&!running" class="entry-blockers" role="status" aria-live="polite"><strong>{{running?'正在执行任务':'开始前还需完成'}}</strong><ul><li v-for="reason in entryStatus.reasons" :key="reason">{{reason}}</li></ul></div>
 <div v-else-if="!running" class="entry-ready" role="status"><CheckCircle2/>录入条件已满足，可以{{mode==='仅核对'?'核对现有草稿':'开始保存草稿'}}。</div>
 <div class="row"><select v-model="mode" :disabled="running||!!busy" aria-label="录入模式"><option value="录入选中的合同">录入选中的合同</option><option value="录入所有合同">录入所有合同</option><option value="仅核对">仅核对</option></select><select v-if="mode==='录入选中的合同'" v-model="selected" :disabled="running||!!busy||!jobs.length" aria-label="选择试录合同"><option value="" disabled>{{binding?'当前批次没有可录入合同':'连接申报页后显示待录入合同'}}</option><option v-for="j in jobs" :key="j.yj" :value="j.yj">{{j.ht}} · {{j.fields['产品型号']}} · {{j.fields['合同签订日期']}} · {{j.fields['合同金额（万元）']}} 万元 · {{j.name}}</option></select></div>
+<label v-if="mode!=='仅核对'&&!running" class="direct-trial"><input v-model="trialDirectReturn" type="checkbox" :disabled="!!busy"><span><strong>验证后直接返回列表</strong>（仅本次）<br>首份有新增发票的合同跳过二次保存，返回后重开核对。通过后，后续合同直接返回；若数据缺失，将暂停，可能需要补录。</span></label>
 <div class="row next"><button class="primary" :disabled="blocked" :title="entryStatus.reasons.join('；')" @click="start"><Play/>{{mode==='仅核对'?'开始核对':'开始录入'}}</button><button v-if="running" @click="pauseEntry" :disabled="paused"><Pause/>{{paused?'暂停中':'暂停'}}</button></div><DraftProgressPanel v-if="progress" :progress="progress" :live="running" :storage-warning="progressStorageWarning" @records="showProgressRecords" @reconnect="showEntryConnection"/><p v-else>{{current||'未开始'}}</p></section></template>
 <template v-if="page===3"><div class="row"><button @click="refresh"><RefreshCw/>刷新</button><button :disabled="!root||!events.length" @click="act('导出中',async()=>{await eventReport(root!,plain(events).reverse());notice('已导出最近操作流水')})">导出流水</button><button @click="act('清理中',async()=>{await confirm('清除本资料库的本机预检历史和草稿流水？保留资料库文件、续录与防重标记。');await db.events.filter(e=>e.library===library).delete();await db.settings.delete('audits:'+library);await clearSavedProgress();clear();await refresh()})" :disabled="!!busy">清空记录</button></div><h3>预检历史 <span>最近 100 次</span></h3><section class="items"><article v-for="h in history"><b :class="h.pass?'good':'red'">{{h.pass?'已通过':'未通过'}}</b>　{{h.file}}<p>{{h.time}} · 错误 {{h.counts[0]}} · 待核实 {{h.counts[1]}} · 警告 {{h.counts[2]}}</p><small>{{h.id}}</small></article><p v-if="!history.length" class="muted">还没有预检记录</p></section><h3>草稿流水</h3><div v-if="progressRunFilter" class="row"><p>正在显示所选录入任务的完整流水</p><button @click="progressRunFilter='';refresh()">查看最近全部流水</button></div><section class="items"><article v-for="e in events"><b>{{e.contract}} · {{e.item}}　{{e.state}}</b><p>{{e.time}} {{e.detail}}</p></article><p class="muted" v-if="!events.length">还没有保存草稿</p></section></template>
 </div></main></div>

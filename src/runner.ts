@@ -139,7 +139,7 @@ async function connect(requestedPageId?:string){
 const scopeKey=(b:Binding,c:Config)=>digest(JSON.stringify([b.s.id,b.s.code,b.s.category,c.batch,c.supplier]))
 async function eventReport(root:Root,events:EventRow[]){const w=new Excel.Workbook();for(const [name,arr] of [['录入流水',events],['待核实',events.filter(x=>x.state==='暂停待核实')]] as const){const s=grid(w,name,['时间','合同ID','关联编号','进度','说明']);s.getColumn(1).width=26;s.getColumn(5).width=66;arr.forEach(e=>s.addRow([e.time,e.contract,e.item,e.state,e.detail]))}
  const id=stamp();await write(root,reports+'/录入报告/录入结果_'+id+'.xlsx',await output(w));await write(root,logs+'/平台录入日志/录入_'+id+'.log','\ufeff'+events.map(x=>[x.time,x.contract,x.item,x.state,x.detail].join(' | ')).join('\r\n'))}
-async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=>boolean,onEvent:(e:EventRow)=>void,library:string,verifyOnly:boolean,onProgress?:ProgressSink,runId?:string){
+async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=>boolean,onEvent:(e:EventRow)=>void,library:string,verifyOnly:boolean,onProgress?:ProgressSink,runId?:string,trialDirectReturn=false){
  const choices=mappedChoices(c,b.s.category),key=scopeKey(b,c),batch=batchKey(out);let current=b.pageId;const rows:EventRow[]=[]
  const port:Port={progress:onProgress,async previouslySeen(j,v){
   const id=guardKey(b,j,v)
@@ -172,7 +172,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
     await onProgress?.({phase:'prepare',detail:'正在复检资料库配置、文件指纹与申报页。'})
     port.guard();await checkSettings(library,c);await recheck(root,c,out);port.guard()
     const live=await connect(b.pageId);if(live.s.id!==b.s.id||live.pageId!==b.pageId)throw Error('当前申请已改变，重新连接后再试')
-    const allJobs=assertDraftQueue(out,b.s.category,jobs);await execute(port,jobs,verifyOnly,allJobs)
+    const allJobs=assertDraftQueue(out,b.s.category,jobs);await execute(port,jobs,verifyOnly,allJobs,trialDirectReturn)
    }catch(e){failure=e}
    if(rows.length){
     if(!failure)await onProgress?.({phase:'export-report',detail:'队列处理完成，正在生成录入结果和操作日志。'})
