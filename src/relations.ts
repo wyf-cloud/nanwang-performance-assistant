@@ -8,7 +8,7 @@ function projectRef(path:string,category:number){
  if(at<0||!/^HT[0-9]{4,16}$/i.test(ht))return ''
  return (parts.slice(0,at).join('/')||'@root')+'/'+ht.toUpperCase()
 }
-function projectScope(path:string,category:number){const parts=normalizedPath(path),at=parts.lastIndexOf(dirs[category]);return at>=0?parts.slice(0,at).join('/').toLocaleLowerCase('en-US'):null}
+function projectScope(path:string,category:number){for(const ref of path.split(/[;；]/)){const parts=normalizedPath(ref),at=parts.lastIndexOf(dirs[category]);if(at>=0)return parts.slice(0,at).join('/').toLocaleLowerCase('en-US')}return null}
 function contractFolder(path:string){const parts=normalizedPath(path);return parts.find(p=>/^HT[0-9]{4,16}$/i.test(p))?.toUpperCase()||''}
 function invoiceId(path:string){const parts=normalizedPath(path),name=parts.at(-1)||'',stem=name.includes('.')?name.slice(0,name.lastIndexOf('.')):name;return /^FP[0-9]{6,16}$/i.test(stem)?stem.toUpperCase():''}
 export function normalizeRows(w:Excel.Workbook,c:Config,o:Result,reportProblems=true){
