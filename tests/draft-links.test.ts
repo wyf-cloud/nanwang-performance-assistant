@@ -110,7 +110,30 @@ it('截图路径留空时提示实际逐票目录，证明仅在要求时拦截'
   o.attachments=o.attachments.filter(a=>!a.path.endsWith('FP000001.pdf'))
   o.attachments.push({path:row.d.invoiceFile,size:1,hash:''})
   expect(resolveDraftLinks(o).issues).toMatchObject([{cell:'K2',context:{path:base+'02_发票查验截图/'}}])
-  row.needsProof=true
+  row.d.proofFile=base+'03_销售方名称变更证明/说明.pdf'
   expect(resolveDraftLinks(o).issues).toContainEqual(expect.objectContaining({cell:'L2',field:'销售方名称不一致证明材料'}))
+ }finally{await fs.rm(p,{recursive:true,force:true})}
+})
+
+it('手动录入以 L 列为准：同一证明可跨票使用，空白跳过，缺少文件精确定位',async()=>{
+ const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-proof-path-'))
+ try{
+  const {root,c}=await flowFixture(p),w=await load(await bookBytes(root))
+  const sheet=w.getWorksheet('发票信息')!,proof='04_销售方名称变更证明/HT0001/说明.pdf'
+  await fs.mkdir(path.dirname(path.join(p,proof)),{recursive:true})
+  await fs.copyFile(path.join(p,'02_发票附件/HT0001/FP000001.pdf'),path.join(p,proof))
+  sheet.getCell('L2').value=proof
+  sheet.getCell('L3').value=proof
+  await replace(root,title,await output(w))
+  const ok=await audit(root,c)
+  expect(ok.issues).toEqual([])
+  const invoices=ok.preparedJobs!.flatMap(j=>j.invoices)
+  expect(invoices.map(v=>v.files['销售方名称不一致证明材料'])).toEqual([[proof],[proof],undefined])
+  sheet.getCell('L3').value=proof+'；'+proof.replace('说明','未找到')
+  await replace(root,title,await output(w))
+  const bad=await audit(root,c)
+  expect(bad.pass).toBe(false)
+  expect(bad.issues).toContainEqual(expect.objectContaining({cell:'L3',code:'E5001',context:expect.objectContaining({path:expect.stringContaining('未找到.pdf'),number:invoices[1].number})}))
+  expect(bad.preparedJobs).toBeUndefined()
  }finally{await fs.rm(p,{recursive:true,force:true})}
 })

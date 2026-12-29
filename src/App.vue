@@ -6,7 +6,7 @@ import {FolderPlus,FolderOpen,Library,Download,ShieldCheck,ClipboardCheck,FileSp
 import {version as appVersion} from '../package.json'
 import {defaults,now,tabs,stamp,title,mask,type Config,type Result} from './model'
 import {LocalDB,createLocalRuntime,accountDatabaseName,db as legacyDb,importLegacyLocalData,type Binding} from './runner'
-import {bindPreparedJobs,type Job,type EventRow} from './jobs'
+import {bindPreparedJobs,hasManualProof,type Job,type EventRow} from './jobs'
 import {log,report,totals} from './excel'
 import {type Root} from './library'
 import ProjectWorkspace from './ProjectWorkspace.vue'
@@ -359,7 +359,7 @@ function link(){void act('连接当前申报页',async()=>{
 })}
 
 function start(){if(blocked.value||!binding.value||!jobs.value.length)return;void act('准备录入',async()=>{const o=out.value!,b=binding.value!,key=scopeKey(b,config.value),verifyOnly=mode.value==='仅核对',batch=batchKey(o),todo:Job[]=[];for(const j of jobs.value){const done=await db.read('done:'+key+j.yj);if(mode.value==='录入选中的合同'?j.yj===selected.value:verifyOnly||mode.value==='录入所有合同'||done!==batch)todo.push(j)}if(!todo.length)throw Error('没有剩余任务，可选仅核对')
- await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。${o.contractOnly?(verifyOnly?'只核对合同信息及合同附件。':'只填写合同信息、上传合同附件并保存，不录入发票。'):o.platform?'南网识别填充（'+platformTypes.value+'）。'+(verifyOnly?'仅核对本机已记录票号的发票。':timingSummary(o.platform.timing??defaultTiming)+'。确认时缺少规格型号则直接跳过，记入报告并继续下一张。'):''}请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
+ await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。${o.contractOnly?(verifyOnly?'只核对合同信息及合同附件。':'只填写合同信息、上传合同附件并保存，不录入发票。'):o.platform?'南网识别填充（'+platformTypes.value+'）。'+(verifyOnly?'仅核对本机已记录票号的发票。':timingSummary(o.platform.timing??defaultTiming)+'。确认时缺少规格型号则直接跳过，记入报告并继续下一张。'):''}请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':(hasManualProof(todo)?'将上传 L 列证明，已存在的发票仅在核对一致且证明栏为空时补传。':'')+'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
  paused.value=false;running.value=true;ownsProgress=false;progressStorageWarning.value='';progressRunFilter.value='';busy.value='重新核对文件指纹'
  progress.value=createProgress(todo,key,mode.value,crypto.randomUUID())
  const runStartedAt=new Date(progress.value.startedAt).toISOString()
@@ -426,10 +426,11 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
   <small id="retry-hint" aria-live="polite" :class="{red:!!retryError}">{{retryError||timingSummary(savedTiming)+'。填好即确认。'}}</small>
  </div>
  <p v-if="!root">打开资料库后可选择发票录入方式。</p>
- <p v-else-if="invoiceMode==='manual'">按原流程填写总表中的“发票信息”和“发票物资明细”。预检通过后，按总表内容录入。</p>
+ <p v-else-if="invoiceMode==='manual'">按总表录入发票和物资明细。需要上传销售方名称不一致证明材料时，请在“发票信息”L 列填写路径，不需要则留空。</p>
  <p v-else-if="invoiceMode==='contract-only'">只需填写“合同信息”并准备合同附件。整表预检不检查“发票信息”“发票物资明细”、发票原件或查验截图。合同保存成功后直接返回列表，继续录入下一份。</p>
  <p v-else>只需填写合同信息。每张发票单独建一个文件夹，放入发票原件和一份查验结果截图。整表预检跳过两张发票工作表，仍核对合同和附件。若有不同票种，预检后可逐张调整类型。识别结果请在正式提交前复核。</p>
- <p v-if="root&&invoiceMode==='platform'">此方式需要连接器 1.15.4 或更高版本。<a href="https://github.com/wyf-cloud/nanwang-performance-assistant/releases/tag/connector-v1.15.4" target="_blank" rel="noopener noreferrer">下载 Windows 连接器 1.15.4</a></p>
+ <p v-if="root&&invoiceMode==='manual'">录入时会为已核对且证明栏为空的发票补传 L 列材料，不覆盖已有附件。仅核对时不补传。含证明材料的录入需要 <a href="https://github.com/wyf-cloud/nanwang-performance-assistant/releases/tag/connector-v1.15.5" target="_blank" rel="noopener noreferrer">Windows 连接器 1.15.5 或更高版本</a>。</p>
+ <p v-if="root&&invoiceMode==='platform'">此方式需要连接器 1.15.4 或更高版本。<a href="https://github.com/wyf-cloud/nanwang-performance-assistant/releases/tag/connector-v1.15.5" target="_blank" rel="noopener noreferrer">下载 Windows 连接器 1.15.5</a></p>
 </section>
 <ProjectDirectoryGuide :root-name="root?.name" :platform="invoiceMode==='platform'" :contract-only="invoiceMode==='contract-only'"/>
 <h3>资料准备 <span>{{config.batch}}</span></h3><section class="tools"><button v-for="[k,n,s,icon] of actions" @click="tool(k)" :disabled="!root||!!busy" :title="root?s:'先创建或打开资料库'"><span class="tile"><component :is="icon"/></span><span>{{n}}<small>{{s}}</small></span><ChevronRight/></button></section>

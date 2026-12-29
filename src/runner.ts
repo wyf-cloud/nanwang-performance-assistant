@@ -7,7 +7,7 @@ import {mappedChoices} from './choices'
 import Dexie,{type Table} from 'dexie'
 import {probeDirectory,emptyDirectory,isMissing,storageError,requireDirectoryPermission} from './directories'
 import type {Info,Job,Port,EventRow,Invoice} from './jobs'
-import {assertDraftQueue,execute} from './jobs'
+import {assertDraftQueue,execute,hasManualProof} from './jobs'
 import {units,now,stamp,defaults,normalizeConfig,type Config,type Result} from './model'
 import {file,hash,recheck,write,reports,logs,digest,configKey,type Root} from './library'
 import {grid,output,log} from './excel'
@@ -186,6 +186,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
     port.guard();await checkSettings(library,c);await recheck(root,c,out);port.guard()
     const live=await connect(b.pageId);if(live.s.id!==b.s.id||live.pageId!==b.pageId)throw Error('当前申请已改变，重新连接后再试')
     if(out.platform)requireRecognitionTiming(live.s)
+    if(!verifyOnly&&hasManualProof(jobs)&&!live.s.invoiceProofRepair)throw Error('本批次有销售方证明材料，请安装 1.15.5 或更高版本连接器，重新连接申报页后再录入。')
     const allJobs=assertDraftQueue(out,b.s.category,jobs);await execute(port,jobs,verifyOnly,allJobs)
    }catch(e){failure=e}
    if(rows.length){

@@ -55,3 +55,16 @@ describe('真实执行器驱动进度顺序',()=>{
   expect(f.calls).toContain('readContract');expect(f.calls).toContain('verifyInvoice')
  })
 })
+
+it.each(['uploaded','present','readonly'])('已有票证明材料：%s',async status=>{
+ const f=fixture({existing:true}),call=f.port.call,proof='销售方名称不一致证明材料'
+ f.jobs[0].invoices[0].files[proof]=['说明.pdf']
+ f.port.files=async group=>{expect(group).toEqual({[proof]:['说明.pdf']});return {}}
+ f.port.call=async(op,d)=>{const result=await call(op,d);return op==='completeInvoiceProof'?status:result}
+ await execute(f.port,f.jobs,status==='readonly')
+ expect(f.calls.includes('completeInvoiceProof')).toBe(status!=='readonly')
+ expect(f.events.includes('已补传销售方证明')).toBe(status==='uploaded')
+ expect(f.calls.filter(x=>x==='save')).toHaveLength(status==='uploaded'?1:0)
+ expect(f.calls).not.toContain('invoice')
+ if(status==='uploaded')expect(f.calls.slice(f.calls.indexOf('completeInvoiceProof'),f.calls.indexOf('completeInvoiceProof')+2)).toEqual(['completeInvoiceProof','verifyInvoice'])
+})

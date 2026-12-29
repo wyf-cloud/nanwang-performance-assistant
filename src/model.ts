@@ -3,7 +3,7 @@ import {z} from 'zod'
 import {NOTE_MAX_LENGTH} from './note-limit'
 import type {Job} from './jobs'
 export const units:Record<string,string>=cats
-export const version='1.8', ruleVersion='1.9.5', title='南网业绩申报总表.xlsx', demo='00_填写样例（仅供参考）'
+export const version='1.8', ruleVersion='1.9.6', title='南网业绩申报总表.xlsx', demo='00_填写样例（仅供参考）'
 export const projectDataDir='01_项目数据'
 export const dirs=['01_合同附件','02_发票附件','03_发票查验截图','04_销售方名称变更证明']
 export const projectDirs=dirs.slice(0,2)
@@ -116,7 +116,7 @@ export function fields(c:Config){
  ]
 }
 export type Data=Record<string,string>
-export type Row={s:number,r:number,d:Data,types:Data,needsProof?:boolean}
+export type Row={s:number,r:number,d:Data,types:Data}
 export type Issue={level:'ERROR'|'REVIEW'|'WARNING',code:string,sheet:string,cell:string,r:number,col:number,field:string,raw:string,actual:string,expected:string,why:string,fix:string,context:Data}
 export type Attachment={path:string,size:number,hash:string}
 export type PlatformInput={invoiceType:string,timing?:import('./recognition-timing').RecognitionTiming,typesByPath?:Record<string,string>}

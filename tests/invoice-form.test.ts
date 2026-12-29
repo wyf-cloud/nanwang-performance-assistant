@@ -778,3 +778,40 @@ describe('物资明细保存后关闭并衔接附件',()=>{
   expect(page.frames().some(f=>f.url()===invoiceUrl)).toBe(false)
  },20000)
 })
+
+describe('已有发票补传销售方证明',()=>{
+ it.each(['empty','present','conflict','readonly'])('%s 仅在空栏且允许写入时补传，并回读',async mode=>{
+  const label='销售方名称不一致证明材料',number=fields['发票号码']
+  await context.route(detailUrl,r=>r.fulfill({contentType:'text/html',body:c5Page(c5Labels.map(k=>material[k as keyof typeof material]))}))
+  const widget=(key:string,name:string)=>'<div class="field"><label>'+key+'</label><input type="file" hidden><span class="files">'+name+'</span></div>'
+  await prepare(layout()+widget('发票附件','原件.pdf')+widget('查验结果截图','查验.png')+widget(label,''),true)
+  invoiceExtraScript=`
+   document.querySelector('[data-field="发票号码"]').value=window.top.testNumber
+   const proof=document.querySelectorAll('.files')[2]
+   setTimeout(()=>proof.textContent=window.top.proof,400)
+   document.addEventListener('change',e=>{
+    if(e.target.type!=='file')return
+    window.top.uploads.push(e.target.closest('.field').querySelector('label').innerText)
+    proof.innerText=e.target.files[0].name
+   })
+   document.getElementById('confirm-invoice').onclick=()=>{window.top.proof=proof.innerText;setTimeout(()=>window.frameElement.remove(),10)}
+  `
+  expectedConfirm=mode==='empty'?1:0
+  const result=await page.evaluate(async({number,label,mode,line})=>{
+   const host=window as any
+   Object.assign(host,{testNumber:number,uploads:[],proof:mode==='present'?'说明.pdf':mode==='conflict'?'旧说明.pdf':''})
+   const row=document.querySelector('tbody')!.insertRow();row.insertCell().innerText=number
+   const edit=document.createElement('button');edit.innerText='修改';edit.onclick=()=>document.querySelector<HTMLButtonElement>('#add')!.click();row.insertCell().append(edit)
+   const invoice={number,code:'',fields:{'发票号码':number},files:{'发票附件':['原件.pdf'],'查验结果截图':['查验.png'],[label]:['目录/说明.pdf']},lines:[line]}
+   const files={[label]:[{__nwFile:true,name:'说明.pdf',type:'application/pdf',base64:'VEVTVA=='}]}
+   const call=(op:string)=>host.__nwDraftHandle({op,id:'invoice-fields',data:{contractUnit:'台',invoice,files}})
+   try{
+    const state=await call(mode==='readonly'?'verifyInvoice':'completeInvoiceProof')
+    if(state==='uploaded')await call('verifyInvoice')
+    return {state,uploads:host.uploads}
+   }catch(e:any){return {state:e.message,uploads:host.uploads}}
+  },{number,label,mode,line:material})
+  expect(result.uploads).toEqual(mode==='empty'?[label]:[])
+  expect(result.state).toContain(({empty:'uploaded',present:'present',conflict:'已有其他',readonly:'缺少销售方'} as Record<string,string>)[mode])
+ },20000)
+})

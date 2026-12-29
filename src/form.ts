@@ -650,12 +650,35 @@ async function waitAttachments(root:ParentNode,key:string,names:string[],read:bo
  }
  throw Error(key+' 上传或回读未完成，等待超时，请检查页面状态后重试')
 }
+const proofLabel='销售方名称不一致证明材料'
+// Allow the existing attachment list to finish loading. Never replace another proof.
+async function proofFieldEmpty(win:ParentNode,names:string[],number:string){
+ let previous:HTMLElement|null=null,since=0
+ const state=await wait(()=>{
+  const group=attachmentGroup(win,proofLabel),scope=group&&attachmentScope(group)
+  if(!scope||all(scope,pageLoadingSelector).length){previous=null;return}
+  const status=attachmentState(scope,names)
+  if(status.failed.length)throw Error('发票 '+number+' 的证明材料加载失败，请检查平台提示。')
+  if(status.busy){previous=null;return}
+  // A suffix match (e.g. 旧说明.pdf vs 说明.pdf) is not an existing proof.
+  const named=all(scope,'.name-text,.el-upload-list__item-name,.ivu-upload-list-file-name,.ant-upload-list-item-name,[data-file-name],.files')
+  if(status.done&&(all(scope,'.wu-container .file-list').length||names.every(name=>
+   named.some(e=>(e.getAttribute('data-file-name')||e.title||e.innerText).trim()===name)||
+   scope.innerText.split(/\s+/).includes(name))))return 'present'
+  if(previous!==scope){previous=scope;since=Date.now()}
+  if(Date.now()-since<3000)return
+  if(scope.querySelector(attachmentItemSelector)||all(scope,'.files').some(e=>e.innerText.trim())||/下载|预览|删除|[.](pdf|png|jpe?g)\b/i.test(scope.innerText))
+   throw Error('发票 '+number+' 已有其他或部分证明材料，已暂停以免重复上传。请对照 L 列核对：'+names.join('；'))
+  if(scope.querySelector('input[type=file]'))return 'empty'
+ },'请核对发票 '+number+' 的销售方证明材料上传栏',12000,150)
+ return state==='empty'
+}
 async function attachments(root:ParentNode,sets:Record<string,File[]|string[]>,read=false){for(const [key,fs] of Object.entries(sets)){
  if(!read&&!fs.length)throw Error(key+' 文件为空，已暂停')
  await wait(()=>attachmentGroup(root,key),key+' 控件尚未加载或页面正在重绘',10000)
  if(!read){
   const target=await wait(()=>{const g=attachmentGroup(root,key);const scope=g&&attachmentScope(g);return scope&&scope.querySelector('input[type=file]')?scope:undefined},key+' 文件选择控件尚未加载',10000)
-  if(target.querySelector(attachmentItemSelector))throw Error(key+' 当前控件已有附件，已暂停')
+  if(target.querySelector(attachmentItemSelector)||(key===proofLabel&&all(target,'.files').some(e=>e.innerText.trim())))throw Error(key+' 当前控件已有附件，已暂停')
   const input=one(Array.from(target.querySelectorAll<HTMLInputElement>('input[type=file]')),key)
   if(input.disabled)throw Error(key+' 控件不可编辑，已暂停')
   if(!input.multiple&&fs.length>1)throw Error(key+' 控件仅支持单个文件，已暂停')
@@ -1124,7 +1147,7 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
   const win=await dialog('发票类型')
   return {version:(window as any).__nwDraftVersion,fields:pairedFields.map(name=>fieldFailure(win,name,'inspect',pairedControls(win,name),Error()).fieldDiagnostic)}
  }
- if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return {...state,platformRecognition:true,customRecognitionTiming:true,recognitionFirstWaitMs:10_000}}
+ if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return {...state,platformRecognition:true,invoiceProofRepair:true,customRecognitionTiming:true,recognitionFirstWaitMs:10_000}}
  // Every business command gets its own readiness gate. This covers the short interval
  // between a stable navigation sample and the following command.
  const expectedPage:Info['page']=(op==='lookup'||op==='open')?'list':'edit'
@@ -1170,7 +1193,34 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
  case 'cancelInvoice':{const win=await dialog('发票类型');await closeInvoice(win,'取消');return true}
  case 'invoice':{const win=await openInvoiceDialog({number:d.fields['发票号码'],code:d.fields['发票代码']||'',lengths:d.choices?.lengths});await values(win,d.fields,false,d.choices?.invoice,d.optional);await detail(win,d.lines,false,d.choices?.detail,d.contractUnit);await attachments(win,d.files);return true}
  case 'confirmInvoice':{const win=await dialog('发票类型');await closeInvoice(win,'确定',d.number?{number:d.number,code:d.code||'',lengths:d.choices?.lengths}:undefined);return true}
- case 'verifyInvoice':{const v=d.invoice as Invoice;await waitInvoiceList('等待已有发票列表稳定');const row=await wait(()=>invoiceRow(v.number,v.code,d.choices?.lengths),'发票记录缺失');editAction(row,'发票号码');const win=await dialog('发票类型');await values(win,v.fields,true,d.choices?.invoice,v.optional);await attachments(win,v.files,true);await detail(win,v.lines,true,d.choices?.detail,d.contractUnit);await closeInvoice(win,'取消');return true}
+ case 'completeInvoiceProof':
+ case 'verifyInvoice':{
+  const v=d.invoice as Invoice,repair=op==='completeInvoiceProof'
+  await waitInvoiceList('等待已有发票列表稳定')
+  const row=await wait(()=>invoiceRow(v.number,v.code,d.choices?.lengths),'发票记录缺失')
+  editAction(row,'发票号码')
+  const win=await dialog('发票类型')
+  await values(win,v.fields,true,d.choices?.invoice,v.optional)
+  const {[proofLabel]:proof,...others}=v.files
+  await attachments(win,others,true)
+  await detail(win,v.lines,true,d.choices?.detail,d.contractUnit)
+  if(proof?.length){
+   const names=proof.map(p=>p.split(/[\\/]/).pop()!)
+   const empty=await proofFieldEmpty(win,names,v.number)
+   if(empty){
+    if(!repair)throw Error('发票 '+v.number+' 缺少'+proofLabel+'：'+proof.join('；')+'。请核对 L 列并使用录入模式补传。')
+    const files=d.files?.[proofLabel]
+    if(!Array.isArray(files)||files.length!==names.length||files.some((f,i)=>f?.name!==names[i]))throw Error('证明材料与预检清单不一致，请重新预检。')
+    if(location.href!==commandHref||v.fields['发票号码']!==v.number)throw Error('发票页面或票号已变化，请重新核对。')
+    await values(win,{'发票号码':v.number,...(v.code?{'发票代码':v.code}:{})},true,d.choices?.invoice)
+    await attachments(win,{[proofLabel]:files})
+    await closeInvoice(win,'确定',{number:v.number,code:v.code,lengths:d.choices?.lengths})
+    return 'uploaded'
+   }
+  }
+  await closeInvoice(win,'取消')
+  return repair?'present':true
+ }
  case 'back':if(dialogs().length)throw Error('仍有弹窗');click(document,'返回');return true
  }
  throw Error('当前页面与业务阶段不匹配')}

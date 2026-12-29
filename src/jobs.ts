@@ -60,7 +60,11 @@ export function assertDraftQueue(out:Result,destination:string,selected:Job[]){
  }
  return batch
 }
-export type Info={platformRecognition?:boolean,customRecognitionTiming?:boolean,page:'list'|'edit',category:string,id:string,code:string,editable:boolean,ready?:boolean,readiness?:{documentReady:boolean,titleReady:boolean,actionCount:number,missingFields:string[],ambiguousFields:string[],loadingMarkers:string[],loadingText:boolean}}
+export const proofLabel='销售方名称不一致证明材料'
+export function hasManualProof(jobs:Job[]){
+ return jobs.some(j=>j.invoices.some(v=>!v.platform&&v.files[proofLabel]?.length))
+}
+export type Info={invoiceProofRepair?:boolean,platformRecognition?:boolean,customRecognitionTiming?:boolean,page:'list'|'edit',category:string,id:string,code:string,editable:boolean,ready?:boolean,readiness?:{documentReady:boolean,titleReady:boolean,actionCount:number,missingFields:string[],ambiguousFields:string[],loadingMarkers:string[],loadingText:boolean}}
 export type EventRow={library?:string,time:string,key:string,contract:string,item:string,state:string,detail:string,jobId?:string,runId?:string}
 type Ticket={number:string,code:string}
 export interface Port{
@@ -168,7 +172,22 @@ export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs){
      await progress('fill-invoice');await port.record(job,item,'正在填写发票');await port.call('invoice',{contractUnit:job.fields['计量单位'],fields:v.fields,optional:v.optional,lines:v.lines,files:await port.files(v.files)})
      await progress('save-invoice');port.guard();await port.record(job,item,'发票保存待核实');await port.call('confirmInvoice',{number:v.number,code:v.code});changed=true
    }
-   if(found){await progress('verify-invoice');await port.call('verifyInvoice',{invoice:v,contractUnit:job.fields['计量单位']})}
+   if(found){
+    await progress('verify-invoice')
+    const data={invoice:v,contractUnit:job.fields['计量单位']}
+    const proof=v.files[proofLabel]
+    if(!verifyOnly&&proof?.length){
+     const files=await port.files({[proofLabel]:proof})
+     port.guard()
+     const result=await port.call('completeInvoiceProof',{...data,files})
+     if(result==='uploaded'){
+      changed=true
+      await port.record(job,item,'已补传销售方证明',job.name+' · 发票号码 '+v.number+' · '+proof.join('；'))
+      port.guard()
+      await port.call('verifyInvoice',data)
+     }else if(result!=='present')throw Error('未确认销售方证明材料状态，请打开修改发票信息核对。')
+    }else await port.call('verifyInvoice',data)
+   }
    await port.record(job,item,found?'已有发票已核对':'发票已添加');await progress(found?'verify-invoice':'save-invoice',{invoiceVerified:true})
  }
  item=job.ht;port.guard()

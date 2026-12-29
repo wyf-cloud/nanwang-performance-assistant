@@ -147,7 +147,7 @@ export async function inspect(o:Result,files:Map<string,File>,onProgress=(s:stri
  const sum=await hash(f);if(i!==3){const prev=seen.get(sum);if(prev)problem('与其他附件内容完全相同：'+prev,path,'E5004');else seen.set(sum,path)}o.attachments.push({path,size:f.size,hash:sum});if(used.size%20===0)onProgress(`核验附件 ${used.size} / ${files.size}`)
  }}
  for(const r of o.rows[0])if(idOK(r.d.ht,0))await group(r,0)
- for(const r of o.rows[2])if(idOK(r.d.ht,0)&&idOK(r.d.fp,2)){await group(r,1);await group(r,2);if(r.needsProof)await group(r,3)}
+ for(const r of o.rows[2])if(idOK(r.d.ht,0)&&idOK(r.d.fp,2)){await group(r,1);await group(r,2);if(r.d.proofFile?.trim())await group(r,3)}
  for(const p of files.keys())if(!used.has(p))addError(o,'附件已存在但尚未关联总表：'+p,'在资料工作台点击“同步总表附件路径”，再核对项目和发票归属；无关文件移出正式目录','E5005','附件目录')
  o.attachments.sort((a,b)=>a.path.localeCompare(b.path))}
 export const configKey=(c:Config)=>digest(ruleVersion+JSON.stringify(normalizeConfig(c)))

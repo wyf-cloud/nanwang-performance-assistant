@@ -46,6 +46,7 @@ export function linkError(issue:Issue){
 export function resolveDraftLinks(o:Result){
  const [contracts,applications,invoices,details,links]=o.rows
  const heads=new Map(contracts.map(row=>[row.d.ht,row]))
+ const sizes=new Map(o.attachments.map(a=>[a.path,a.size]))
  const match=createFileMatcher(o.attachments.map(a=>a.path))
  const issues:Issue[]=[],batch:LinkedContract[]=[]
 
@@ -60,6 +61,13 @@ export function resolveDraftLinks(o:Result){
    const sheet=i===0?0:1,key=fileKeys[i],label=columns[sheet].find(f=>f.k===key)!.n
    const {files,missing}=match(i,row.d)
    result[label]=files
+   if(i===3&&files.length&&!missing.length){
+    const bad=files.find(path=>!sizes.get(path)||sizes.get(path)!>100*1024*1024||!/[.](pdf|png|jpe?g)$/i.test(path))
+    const names=files.map(path=>path.split('/').pop()!.toLowerCase())
+    if(bad)problem(row,sheet,key,{...context,path:bad},label+'为空、过大或格式不支持','请使用不超过 100 MB 的 PDF、PNG 或 JPG 文件。','E5002')
+    else if(files.length>10||new Set(names).size!==files.length)
+     problem(row,sheet,key,{...context,path:row.d[key]},label+'数量超过限制或文件名重复','每张发票最多上传 10 份证明，请确保同一张发票的文件名互不重复。','E5002')
+   }
    if(files.length&&!missing.length)continue
    const blank=!row.d[key]?.trim(),path=missingPath(row.d,i,missing)
    problem(row,sheet,key,{...context,path},blank?label+'路径为空，未匹配到文件':'未找到'+label,
@@ -107,7 +115,7 @@ export function resolveDraftLinks(o:Result){
   if(!byInvoice.has(v.fp))problem(row,1,'number',source,
     v.number?'发票没有匹配的物资明细':'发票号码为空，无法关联明细',
     '核对发票信息 C 列与发票物资明细 A 列，保留前导零，确保至少有一条对应明细。')
-  invoiceFiles.set(row,attachments(row,context,row.needsProof?[1,2,3]:[1,2]))
+  invoiceFiles.set(row,attachments(row,context,v.proofFile?.trim()?[1,2,3]:[1,2]))
  }
  const groups=o.platform?platformGroups(contracts,o.attachments,row=>match(0,row.d).files,
   (row,path,why,fix)=>problem(row,0,'contractFile',{ht:row.d.ht,name:row.d.name,yj:'YJ'+row.d.ht.slice(2),path},why,fix,'E5001')):undefined
