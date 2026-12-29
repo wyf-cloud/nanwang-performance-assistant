@@ -10,6 +10,13 @@ function projectRef(path:string,category:number){
  }
  return ''
 }
+// Only normalize the join key. Keep the original legacy HT/FP identifiers for uploads.
+function associationRef(path:string,category:number){
+ const scoped=projectRef(path,category)
+ if(scoped)return scoped
+ const first=normalizedPath(path.split(/[;；]/)[0])[0]||''
+ return /^HT[0-9]{4,16}$/i.test(first)?'@root/'+first.toUpperCase():''
+}
 function projectScope(path:string,category:number){for(const ref of path.split(/[;；]/)){const parts=normalizedPath(ref),at=parts.lastIndexOf(dirs[category]);if(at>=0)return parts.slice(0,at).join('/').toLocaleLowerCase('en-US')}return null}
 function contractFolder(path:string){const parts=normalizedPath(path);return parts.find(p=>/^HT[0-9]{4,16}$/i.test(p))?.toUpperCase()||''}
 function invoiceId(path:string){const parts=normalizedPath(path),name=parts.at(-1)||'',stem=name.includes('.')?name.slice(0,name.lastIndexOf('.')):name;return /^FP[0-9]{6,16}$/i.test(stem)?stem.toUpperCase():''}
@@ -44,12 +51,15 @@ export function normalizeRows(w:Excel.Workbook,c:Config,o:Result,reportProblems=
   detail.d.mx=key('MX',detail,6);detail.d.fp=d.fp
   linked.set(invoice,[...(linked.get(invoice)||[]),detail])
  }
+ const contractRefs=new Map(contracts.map(h=>[h,associationRef(h.d.contractFile,0)]))
+ // Bare HT folders from older templates still allow buyer matching for a blank invoice path.
+ const hasScopedContract=contracts.some(h=>Boolean(projectRef(h.d.contractFile,0)))
  for(const v of invoices){
   const d=v.d,group=linked.get(v)||[]
   if(!group.length)bad(v,'number','该发票没有关联的物资明细','在发票物资明细表中填写与本行完全一致的发票号码')
-  const paths=d.invoiceFile.split(/[;；]/).map(folder),folders=new Set(paths.filter(Boolean)),contractRef=projectRef(d.invoiceFile,1)
-  const candidates=contracts.filter(h=>{const other=projectRef(h.d.contractFile,0);return contractRef&&other?contractRef===other:!contractRef&&!other&&h.d.contractFile.split(/[;；]/).some(p=>folders.has(folder(p)))})
-  const byBuyer=contracts.filter(h=>h.d.owner===d.buyer),hasScopedPath=Boolean(contractRef)||contracts.some(h=>Boolean(projectRef(h.d.contractFile,0)))
+  const paths=d.invoiceFile.split(/[;；]/).map(folder),folders=new Set(paths.filter(Boolean)),contractRef=associationRef(d.invoiceFile,1)
+  const candidates=contracts.filter(h=>{const other=contractRefs.get(h);return contractRef&&other?contractRef===other:!contractRef&&!other&&h.d.contractFile.split(/[;；]/).some(p=>folders.has(folder(p)))})
+  const byBuyer=contracts.filter(h=>h.d.owner===d.buyer),hasScopedPath=Boolean(contractRef)||hasScopedContract
   const invoiceProject=projectScope(d.invoiceFile,1),projectContracts=invoiceProject!==null?contracts.filter(h=>projectScope(h.d.contractFile,0)===invoiceProject):[]
   const projectBuyers=projectContracts.filter(h=>h.d.owner===d.buyer)
   const matches=contractRef?candidates:invoiceProject!==null?(projectBuyers.length?projectBuyers:projectContracts.length===1?projectContracts:[]):hasScopedPath?[]:candidates.length?candidates:byBuyer
@@ -59,19 +69,36 @@ export function normalizeRows(w:Excel.Workbook,c:Config,o:Result,reportProblems=
  }
 }
 export const fileKeys=['contractFile','invoiceFile','screenFile','proofFile']
-export function matchingFiles(paths:string[],i:number,d:Record<string,string>){
- const base=dirs[i],spec=d[fileKeys[i]],refs=spec?spec.split(/[;；]/).map(v=>v.trim().replaceAll('\\','/')):[i===0?d.ht+'/':i===3?d.ht+'/'+d.fp+'/':d.ht+'/'+d.fp+'.*']
- const files=new Set<string>(),missing:string[]=[],canonical=(s:string)=>normalizedPath(s).join('/').toLocaleLowerCase('en-US')
- for(const ref of refs){
-  const parts=normalizedPath(ref),hasCategory=parts.some(p=>p.toLocaleLowerCase('en-US')===base.toLocaleLowerCase('en-US'))||(i>1&&parts.includes(dirs[1])&&parts.includes(invoiceDirs[i-1])),trailingSlash=ref.trim().endsWith('/'),glob=ref.endsWith('.*')
-  const relative=(hasCategory?parts:[base,...parts]).join('/'),target=canonical(relative)
-  const found=parts.length?paths.filter(p=>{
-   const path=canonical(p)
-   if(trailingSlash){const prefix=target+'/',tail=path.startsWith(prefix)?path.slice(prefix.length):'';return Boolean(tail)&&!tail.includes('/')}
-   if(glob)return path.slice(0,path.lastIndexOf('.'))===target.slice(0,-2)
-   return path===target
-  }):[]
-  if(!found.length)missing.push(ref);for(const p of found)files.add(p)
+
+// Preflight and queue construction both resolve the entire batch. Index each path only once.
+export function createFileMatcher(paths:string[]){
+ const canonical=(s:string)=>normalizedPath(s).join('/').toLocaleLowerCase('en-US')
+ const exact=new Map<string,string[]>(),folders=new Map<string,string[]>(),stems=new Map<string,string[]>()
+ function add(index:Map<string,string[]>,key:string,path:string){
+  const list=index.get(key)
+  if(list)list.push(path);else index.set(key,[path])
  }
- return {files:[...files],missing}
+ for(const path of paths){
+  const key=canonical(path),slash=key.lastIndexOf('/'),dot=key.lastIndexOf('.')
+  add(exact,key,path)
+  if(slash>=0)add(folders,key.slice(0,slash),path)
+  if(dot>slash)add(stems,key.slice(0,dot),path)
+ }
+ return (i:number,d:Record<string,string>)=>{
+  const base=dirs[i],spec=d[fileKeys[i]]?.trim()
+  const refs=spec?spec.split(/[;；]/).map(v=>v.trim().replaceAll('\\','/')).filter(Boolean)
+   :[i===0?d.ht+'/':i===3?d.ht+'/'+d.fp+'/':d.ht+'/'+d.fp+'.*']
+  const files=new Set<string>(),missing:string[]=[]
+  for(const ref of refs){
+   const parts=normalizedPath(ref),hasCategory=parts.some(p=>p.toLocaleLowerCase('en-US')===base.toLocaleLowerCase('en-US'))||(i>1&&parts.includes(dirs[1])&&parts.includes(invoiceDirs[i-1]))
+   const relative=(hasCategory?parts:[base,...parts]).join('/'),target=canonical(relative)
+   const found=!parts.length?undefined:ref.endsWith('/')?folders.get(target):ref.endsWith('.*')?stems.get(target.slice(0,-2)):exact.get(target)
+   if(!found?.length)missing.push(relative+(ref.endsWith('/')?'/':''))
+   else for(const path of found)files.add(path)
+  }
+  return {files:[...files],missing}
+ }
+}
+export function matchingFiles(paths:string[],i:number,d:Record<string,string>){
+ return createFileMatcher(paths)(i,d)
 }

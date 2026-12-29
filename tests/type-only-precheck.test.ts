@@ -107,13 +107,13 @@ it('重复合同名称和重复发票主记录仍报告重复记录错误',async
  expect(out.issues).toContainEqual(expect.objectContaining({code:'E6001',cell:'C3',field:'发票号码'}))
 })
 
-it('整表预检不因附件缺失或附件内容格式产生检查项',async()=>{
+it('整表预检在资料库阶段拦截缺失附件',async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'nw-type-only-'))
  try{
   const {root,c}=await flowFixture(dir)
   await fs.unlink(path.join(dir,'02_发票附件/HT0001/FP000001.pdf'))
   const out=await audit(root,c)
-  expect(out.pass).toBe(true)
-  expect(out.issues).toEqual([])
+  expect(out.pass).toBe(false)
+  expect(out.issues).toMatchObject([{code:'E5001',cell:'J2',context:{ht:'HT0001',fp:'FP000001',path:'02_发票附件/HT0001/FP000001.pdf'}}])
  }finally{await fs.rm(dir,{recursive:true,force:true})}
 })

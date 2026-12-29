@@ -1,3 +1,4 @@
+import {guidedMessage} from './error-guide'
 import {z} from 'zod'
 import {NOTE_MAX_LENGTH} from './note-limit'
 import {PDFDocument} from 'pdf-lib'
@@ -54,17 +55,19 @@ async function initialOCR(file:File,key:string,fetcher:Fetcher,onProgress:(text:
 async function completeOCR(file:File,key:string,fetcher:Fetcher,onProgress:(text:string)=>void,signal?:AbortSignal){
  const initial=await initialOCR(file,key,fetcher,onProgress,signal)
  if(!initial.truncated||!(/\.pdf$/i.test(file.name)||file.type==='application/pdf'))return initial
+ let page=0
  try{
   const pdf=await PDFDocument.load(await file.arrayBuffer()),texts:string[]=[];let truncated=false
   for(let i=0;i<pdf.getPageCount();i++){
    if(signal?.aborted)throw signal.reason
+   page=i+1
    onProgress('OCR 整份结果截断，正在逐页重试 '+(i+1)+' / '+pdf.getPageCount()+' · '+file.name)
    const part=await PDFDocument.create(),pages=await part.copyPages(pdf,[i]);part.addPage(pages[0]!)
    const bytes=await part.save(),pageFile=new File([bytes as BlobPart],file.name.replace(/\.pdf$/i,'')+'-page-'+(i+1)+'.pdf',{type:'application/pdf'})
    const result=await ocr(pageFile,key,fetcher,signal,true);texts.push('第 '+(i+1)+' 页\n'+result.text);truncated ||= result.truncated
   }
   return {text:texts.join('\n\n'),truncated}
- }catch(e:any){if(signal?.aborted)throw e;return {...initial,retryError:'逐页重试未完成（'+(e?.message||String(e))+'）'}}
+ }catch(e:any){if(signal?.aborted)throw e;return {...initial,retryError:(page?'第 '+page+' 页重新识别失败，已保留首次结果。':'PDF 未能分成单页，已保留首次结果。')+guidedMessage(e,'ai')}}
 }
 export function classifyRecognition(record:Recognition,targetInput:TargetFilters|string[],config?:Config):Recognition{
  const filters=normalizeTargetFilters(targetInput),contractTargets=filters.contract
@@ -94,7 +97,7 @@ export function classifyRecognition(record:Recognition,targetInput:TargetFilters
   return {...record,status:'review',reason,matchedCount:matches.length,totalCount:rows.length,matchedModels}
  }
  const status=baseStatus
- const reason=issues.length?[...new Set(issues)].join(' '):status==='mixed'?'发票同时包含命中和未命中筛选条件的明细，请核对整票明细和金额。':status==='no-match'?'已提取明细，但未匹配当前发票筛选条件。':'已按发票筛选条件匹配，请展开详情对照原件，再确认导入。'
+ const reason=issues.length?[...new Set(issues)].join(' '):status==='mixed'?'发票同时包含命中和未命中筛选条件的明细，请核对整票明细和金额。':status==='no-match'?'已提取明细，但未匹配当前发票筛选条件。请核对型号与筛选条件，确认是否需要调整。':'已按发票筛选条件匹配，请展开详情对照原件，再确认导入。'
  return {...record,status,reason,matchedCount:matches.length,totalCount:rows.length,matchedModels}
 }
 function prompts(kind:AIKind,c:Config,filters:TargetFilters,text:string,contractTableRetry=false){
@@ -143,16 +146,16 @@ export async function recognizeDocuments(documents:ProjectDocument[],settings:{a
       const first=extracted.contract?.head,second=retry.contract.head
       const head=Object.fromEntries(Object.keys(second).map(k=>[k,(String((second as any)[k]||'').trim()||String((first as any)?.[k]||''))])) as ContractHead
       extracted={...retry,contract:{head,items:retry.contract.items}}
-     }else tableRetryError='合同产品明细定向复核仍未读到表格行。'
-    }catch(e:any){if(signal?.aborted)throw e;tableRetryError='合同产品明细定向复核失败：'+(e?.message||String(e))}
+     }else tableRetryError='合同产品明细定向复核仍未读到表格行。请检查原件是否含明细页，必要时补充清晰扫描件。'
+    }catch(e:any){if(signal?.aborted)throw e;tableRetryError='合同产品明细定向复核失败：'+guidedMessage(e,'ai')}
    }
    if(tooLong)extracted.complete=false
    const qualityIssues:string[]=[]
    if(tableRetryError)qualityIssues.push(tableRetryError)
    if(scanned.truncated)qualityIssues.push('OCR 结果仍可能截断，请对照原件核对后重新扫描。'+('retryError' in scanned?scanned.retryError:''))
-   if(tooLong)qualityIssues.push('文档文字超过单次提取范围，产品明细可能不完整。')
+   if(tooLong)qualityIssues.push('文档过长，产品明细可能不完整。请对照原件核对遗漏的行，必要时手工补录。')
    results.push(classifyRecognition({document,kind,status:'review',reason:'',extracted,qualityIssues,matchedCount:0,totalCount:0,matchedModels:[]},filters,config))
-  }catch(e:any){if(signal?.aborted)throw signal.reason||e;results.push({document,kind,status:'error',reason:e?.message||String(e),matchedCount:0,totalCount:0,matchedModels:[]})}
+  }catch(e:any){if(signal?.aborted)throw signal.reason||e;results.push({document,kind,status:'error',reason:guidedMessage(e,'ai'),matchedCount:0,totalCount:0,matchedModels:[]})}
  }
  return results
 }

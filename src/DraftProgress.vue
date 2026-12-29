@@ -46,7 +46,7 @@ function toggle(id:string){const next=new Set(expanded.value);next.has(id)?next.
   <ul v-if="expanded.has(job.id)" :id="'dp-invoices-'+job.id" class="dp-invoices"><li v-for="(invoice,i) in job.invoices" :key="invoice.id" :class="invoice.status"><span><CheckCircle2 v-if="invoice.status==='completed'"/><LoaderCircle v-else-if="invoice.status==='running'" class="dp-spin"/><Clock3 v-else/>发票 {{i+1}} · {{invoice.id}}<small v-if="invoice.numberTail"> · 票号尾号 {{invoice.numberTail}}</small></span><b>{{itemLabels[invoice.status]}}</b></li><li v-if="!job.invoices.length">本合同没有关联发票</li></ul>
  </article></div>
  <div class="dp-footer"><span>更新于 {{new Date(progress.updatedAt).toLocaleString('zh-CN',{hour12:false})}}</span><span>{{progress.report==='ready'?'录入报告已导出':progress.report==='failed'?'报告导出失败':progress.report==='writing'?'正在导出报告':'报告待生成'}}</span></div>
- <p v-if="progress.report==='failed'" class="dp-warning">{{progress.reportError}}。可到任务记录导出流水，平台已完成记录仍保留。</p>
+ <p v-if="progress.report==='failed'" class="dp-warning">{{progress.reportError||'报告未能导出，请在“任务记录”查看流水，不要重复录入。'}}</p>
  <button v-if="progress.status==='completed'" class="dp-record-button" @click="$emit('records')">查看本次任务流水</button>
 </section>
 </template>

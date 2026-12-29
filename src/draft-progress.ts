@@ -1,4 +1,5 @@
 import type {Job} from './jobs'
+import {explainFailure} from './error-guide'
 
 export type ProgressPhase = 'prepare' | 'lookup-contract' | 'open-contract' | 'fill-contract' | 'save-contract' | 'verify-contract' | 'lookup-invoice' | 'fill-invoice' | 'save-invoice' | 'verify-invoice' | 'save-draft' | 'return-list' | 'contract-complete' | 'export-report' | 'completed'
 export type ProgressStatus = 'running' | 'pausing' | 'paused' | 'attention' | 'interrupted' | 'completed'
@@ -18,6 +19,17 @@ export const phaseLabels:Record<ProgressPhase,string>={
  'fill-contract':'填写合同信息及上传合同附件','save-contract':'保存合同并等待平台确认','verify-contract':'核对平台已有合同',
  'lookup-invoice':'查找平台发票','fill-invoice':'填写发票、物资明细及上传附件','save-invoice':'等待发票保存结果确认','verify-invoice':'核对平台已有发票',
  'save-draft':'保存整份草稿','return-list':'等待返回合同列表','contract-complete':'当前合同处理完成','export-report':'生成录入报告','completed':'本次任务已完成'
+}
+export function draftFailure(error:unknown,phase:ProgressPhase,job?:Job,item?:string){
+ const invoice=job?.invoices.find(v=>v.id===item)
+ const location=[job?.yj,job?.name,invoice&&invoice.id,invoice?.number&&'发票尾号 '+invoice.number.slice(-4),phaseLabels[phase]].filter(Boolean).join(' · ')
+ if(error instanceof DraftPauseError)return location+'：已暂停。\n下一步：请核对平台上的保存情况，回到合同列表，重新预检并连接后再继续。'
+ const {reason,action}=explainFailure(error,phase==='export-report'?'report':'draft')
+ const uncertain=['save-contract','save-invoice','save-draft','return-list'].includes(phase)
+ const next=uncertain
+  ?'请先在南网查看'+(phase==='save-invoice'?'这张发票':'这份合同及草稿')+'是否已经保存。结果不明确时不要再次新增或保存。确认后回到合同列表，重新预检并连接，先用“仅核对”检查。'
+  :action
+ return location+'：'+reason+'。\n下一步：'+next.replace(/。+$/,'')+'。'
 }
 export const statusLabels:Record<ProgressStatus,string>={running:'正在执行',pausing:'正在暂停',paused:'已暂停',attention:'待核实',interrupted:'上次任务已中断',completed:'已完成'}
 export const itemLabels:Record<ItemStatus,string>={queued:'待处理',running:'正在处理',completed:'已完成',paused:'已暂停',attention:'待核实'}

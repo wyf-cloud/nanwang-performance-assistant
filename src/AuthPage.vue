@@ -87,7 +87,7 @@ function switchMode(next:typeof mode.value){mode.value=next;clearError();passwor
       <div class="auth-mark"><ShieldCheck :size="30"/></div>
       <p class="auth-kicker">南网业绩助手</p>
       <h1>{{title}}</h1>
-      <p v-if="!supabaseConfigured" class="auth-warning">系统尚未配置 Supabase，请先填写本地 `.env.local` 或部署环境变量。</p>
+      <p v-if="!supabaseConfigured" class="auth-warning">登录服务尚未配置，请联系管理员完成服务配置后再登录。</p>
       <p v-else-if="mode==='forgot'" class="auth-help">输入注册邮箱，系统会发送密码重置邮件。</p>
       <p v-else-if="mode==='reset'" class="auth-help">设置新的登录密码，保存后重新进入平台。</p>
       <p v-else class="auth-help">登录后才能进入资料工作台和南网浏览器自动化功能。</p>
@@ -108,7 +108,7 @@ function switchMode(next:typeof mode.value){mode.value=next;clearError();passwor
         <button class="auth-primary" :disabled="busy||!supabaseConfigured"><Mail :size="17"/>{{busy?'发送中…':'发送重置邮件'}}</button>
       </form>
 
-      <p v-if="localError" class="auth-error">{{localError}}</p>
+      <p v-if="localError||auth.error.value" class="auth-error" role="alert">{{localError||auth.error.value}}</p>
       <div v-if="mode==='login'&&diagnosticAvailable" class="diagnostic-box"><p>本次登录诊断已生成，文件不含密码、邮箱或设备硬件标识。</p><p v-if="diagnosticMessage" class="diagnostic-result">{{diagnosticMessage}}</p><button type="button" @click="downloadLoginDiagnostic">下载登录诊断日志</button></div>
       <div class="auth-links">
         <button v-if="mode==='forgot'" type="button" @click="switchMode('login')">返回登录</button>

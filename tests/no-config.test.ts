@@ -56,8 +56,11 @@ it('默认新库实物附件预检、文件复检与队列构建通过，缺附�
   expect(o.issues).toEqual([]);expect(o.pass).toBe(true);await recheck(root,c,o)
   const jobs=buildJobs(o,Object.keys(units)[63]);expect(jobs).toHaveLength(2);expect(jobs.flatMap(j=>j.invoices)).toHaveLength(3)
   await fs.unlink(path.join(p,'02_发票附件/HT0001/FP000001.pdf'))
-  const broken=await audit(root,c);expect(broken.pass).toBe(true);expect(broken.issues.some(i=>i.code==='E5001')).toBe(false)
-  expect(()=>buildJobs(broken,Object.keys(units)[63])).toThrow(/附件或发票关联不完整/)
+  const broken=await audit(root,c);expect(broken.pass).toBe(false)
+  expect(broken.issues).toContainEqual(expect.objectContaining({code:'E5001',sheet:'发票信息',cell:'J2',field:'发票附件'}))
+  expect(()=>buildJobs(broken,Object.keys(units)[63])).toThrow(/预检/)
+  // Explicit offline rebuilds still identify a missing path; page binding uses prepared jobs only.
+  expect(()=>buildDraftJobs({...broken,pass:true,issues:[]},'目标')).toThrow(/YJ0001.*三江项目1采购合同.*发票号码 00000000000000000001.*J2.*发票附件.*HT0001\/FP000001.pdf/)
  }finally{await fs.rm(p,{recursive:true,force:true})}
 },15000)
 

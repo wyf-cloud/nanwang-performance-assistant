@@ -9,7 +9,7 @@ import {matchesModel} from './model-match'
 import {matchesInvoiceTarget,normalizeTargetFilters,type TargetFilters} from './target-filters'
 import {ElMessage} from 'element-plus'
 import {confirmInvoiceReview,invoiceGrossValue} from './invoice-review'
-import {userErrorMessage} from './auth/auth'
+import {guidedMessage} from './error-guide'
 import {buildFileTree,flattenFileTree,type FileTreeItem} from './file-tree'
 import FolderTreeActions from './FolderTreeActions.vue'
 
@@ -57,7 +57,7 @@ function toggleRecords(records:Recognition[],on:boolean){
  emit('update:selectedPaths',[...next])
 }
 function reviewed(record:Recognition){emit('review',record);toggleRecord(record,record.status==='ready')}
-function confirmInvoice(record:Recognition){try{reviewed(confirmInvoiceReview(record,props.targets))}catch(error:any){ElMessage.error(userErrorMessage(error))}}
+function confirmInvoice(record:Recognition){try{reviewed(confirmInvoiceReview(record,props.targets))}catch(error:any){ElMessage.error(guidedMessage(error,'review'))}}
 function editableInvoice(record:Recognition){return record.kind==='invoice'&&!record.invoiceReview?.confirmed&&(record.status==='mixed'||record.status==='review')}
 function editInvoiceField(record:Recognition,section:'head'|'item',key:string,value:string,index=0){
  const current=record.extracted?.invoice;if(!current)return

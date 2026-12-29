@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import {guidedMessage} from './error-guide'
 import {computed,onMounted,onBeforeUnmount,onErrorCaptured,ref} from 'vue'
 import {ShieldCheck} from 'lucide-vue-next'
-import {disposeAuth,useAuth,userErrorMessage} from './auth/auth'
+import {disposeAuth,useAuth} from './auth/auth'
 import App from './App.vue'
 import AuthPage from './AuthPage.vue'
 import DeviceLoginPrompt from './DeviceLoginPrompt.vue'
@@ -14,7 +15,7 @@ const accessWindowMessage=computed(()=>{if(profile.value?.status!=='active')retu
 function checkRecovery(){if(window.location.hash.includes('type=recovery'))recovery.value=true}
 function reload(){window.location.reload()}
 onErrorCaptured((cause)=>{
- appError.value=userErrorMessage(cause)
+ appError.value=guidedMessage(cause,'app')
  return false
 })
 onMounted(()=>{window.addEventListener('hashchange',checkRecovery);void auth.initialize()})
@@ -31,7 +32,7 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',checkRecovery);disp
    <p v-else-if="profile?.status==='pending'">管理员启用账号后即可进入平台。</p>
    <p v-else-if="profile?.status==='disabled'||profile?.status==='deleted'">当前账号已被停用，请联系管理员。</p>
    <p v-else>{{error||'请联系管理员核对账号配置。'}}</p>
-   <button class="primary" @click="auth.signOut()">退出登录</button>
+   <button class="primary" @click="auth.signOut().catch(()=>{})">退出登录</button>
   </div>
  </section>
  <div v-else-if="accountKey">

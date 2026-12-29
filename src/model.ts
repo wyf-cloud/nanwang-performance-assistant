@@ -1,8 +1,9 @@
 import cats from './categories.json'
 import {z} from 'zod'
 import {NOTE_MAX_LENGTH} from './note-limit'
+import type {Job} from './jobs'
 export const units:Record<string,string>=cats
-export const version='1.8', ruleVersion='1.9.4', title='南网业绩申报总表.xlsx', demo='00_填写样例（仅供参考）'
+export const version='1.8', ruleVersion='1.9.5', title='南网业绩申报总表.xlsx', demo='00_填写样例（仅供参考）'
 export const projectDataDir='01_项目数据'
 export const dirs=['01_合同附件','02_发票附件','03_发票查验截图','04_销售方名称变更证明']
 export const projectDirs=dirs.slice(0,2)
@@ -118,7 +119,7 @@ export type Data=Record<string,string>
 export type Row={s:number,r:number,d:Data,types:Data,needsProof?:boolean}
 export type Issue={level:'ERROR'|'REVIEW'|'WARNING',code:string,sheet:string,cell:string,r:number,col:number,field:string,raw:string,actual:string,expected:string,why:string,fix:string,context:Data}
 export type Attachment={path:string,size:number,hash:string}
-export type Result={id:string,time:string,hash:string,config:string,pass:boolean,rows:Row[][],attachments:Attachment[],issues:Issue[],book:string}
+export type Result={id:string,time:string,hash:string,config:string,pass:boolean,rows:Row[][],attachments:Attachment[],issues:Issue[],book:string,preparedJobs?:Job[]}
 export const blank=(book=title):Result=>({id:'CHECK-'+stamp(),time:now(),pass:false,hash:'',config:'',rows:[[],[],[],[],[]],attachments:[],issues:[],book})
 export function mask(k:string,v:string){return ['phone','person','check','number','code'].includes(k)&&v?'***'+(['phone','number','code'].includes(k)&&v.length>5?v.slice(-4):''):v.replace(/\d{11,}/g,x=>'***'+x.slice(-4))}
 export function addError(out:Result,why:string,fix:string,code='E1000',sheet='工作簿',cell='',level:Issue['level']='ERROR'){

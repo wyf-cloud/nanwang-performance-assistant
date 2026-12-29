@@ -1,38 +1,55 @@
-import {DraftPauseError,type ProgressPhase,type ProgressSink} from './draft-progress'
+import {DraftPauseError,draftFailure,type ProgressPhase,type ProgressSink} from './draft-progress'
 import {contractLocator} from './contract-identity'
-import {noteLengthError} from './note-limit'
-import {matchingFiles} from './relations'
-import type {Data,Result,Row,Config} from './model'
-import {dirs} from './model'
+import {linkError,resolveDraftLinks} from './draft-links'
+import type {Result} from './model'
 import {Decimal} from 'decimal.js'
 export type Values=Record<string,string>
 export type Invoice={id:string,number:string,code:string,fields:Values,optional?:Values,lines:Values[],files:Record<string,string[]>}
 export type Job={ht:string,yj:string,category:string,name:string,fields:Values,optional?:Values,files:Record<string,string[]>,invoices:Invoice[]}
-export function buildJobs(o:Result,cat:string,includeAll=false):Job[]{if(!o.pass||o.issues.some(i=>i.level!=='WARNING'))throw Error('整表预检尚未通过')
- for(const row of o.rows[0]){const error=noteLengthError(row.d.note||'');if(error)throw Error('合同信息第 '+row.r+' 行'+error+'，请重新预检')}
- const [hs,js,fs,ms,ts]=o.rows.map(a=>a.map(x=>x.d)),files=o.attachments.map(a=>a.path)
- const needProof=new Set(o.rows[2].filter(r=>r.needsProof).map(r=>r.d.fp))
+export function buildJobs(o:Result,cat:string,includeAll=false):Job[]{
+ if(!o.pass||o.issues.some(i=>i.level!=='WARNING')){
+  const issue=o.issues.find(i=>i.level==='ERROR'&&(i.code==='E5001'||i.code==='E6002'))
+  throw Error('整表预检尚未通过'+(issue?'：'+linkError(issue):''))
+ }
+ const {batch,issues}=resolveDraftLinks(o)
+ if(issues.length)throw Error(linkError(issues[0]))
+ return materializeJobs(batch,cat,includeAll)
+}
+
+// Called by the preflight worker before it marks cells and writes the report.
+export function prepareDraftJobs(o:Result){
+ delete o.preparedJobs
+ const {batch,issues}=resolveDraftLinks(o)
+ for(const issue of issues)o.issues.push(issue)
+ if(!o.issues.some(i=>i.level==='ERROR'))o.preparedJobs=materializeJobs(batch,'',true)
+}
+
+function materializeJobs(batch:ReturnType<typeof resolveDraftLinks>['batch'],cat:string,includeAll:boolean){
  const jobs:Job[]=[]
- for(const j of js.filter(x=>includeAll||x.cat===cat)){
- const h=hs.find(a=>a.ht===j.ht)!,tag=new Map(ts.filter(t=>t.yj===j.yj).map(t=>[t.mx,t]))
- const job:Job={ht:h.ht,yj:j.yj,category:cat,name:h.name,fields:{'合同名称':h.name,'产品型号':j.model,'销售数量':j.qty,'计量单位':j.unit,'合同金额（万元）':new Decimal(h.total).toFixed(),'业绩类型':h.type,'业主单位类别':h.ownerType,'业主单位名称':h.owner,'合同签订日期':h.signed,'业主联系人':h.person,'业主联系电话':h.phone,...(h.note?{'备注':h.note}:{})},files:{'销售合同附件':matchingFiles(files,0,h).files},invoices:[]}
- for(const v of fs.filter(x=>x.ht===h.ht)){
- const detail=ms.filter(m=>m.fp===v.fp),related=detail.filter(m=>tag.has(m.mx));if(!related.length)continue
- if(detail.length!==related.length)throw Error(`${v.fp} 含多个品类明细，需先核实平台的票面与明细分配规则，已暂停`)
+ for(const {h,j,tag,files,invoices} of batch){
+ if(!includeAll&&j.cat!==cat)continue
+ const job:Job={ht:h.ht,yj:j.yj,category:cat,name:h.name,fields:{'合同名称':h.name,'产品型号':j.model,'销售数量':j.qty,'计量单位':j.unit,'合同金额（万元）':new Decimal(h.total).toFixed(),'业绩类型':h.type,'业主单位类别':h.ownerType,'业主单位名称':h.owner,'合同签订日期':h.signed,'业主联系人':h.person,'业主联系电话':h.phone,...(h.note?{'备注':h.note}:{})},files,invoices:[]}
+ for(const {v,related,files} of invoices){
  const lines=related.map(m=>({'货物或应税劳务、服务名称':m.goods,'规格型号':m.spec,'单位':m.unit,'数量':m.qty,'单价（不含税）':m.price,'金额（不含税）':m.net,'税率（%）':m.rate.endsWith('%')?m.rate.slice(0,-1):/^\d/.test(m.rate)?new Decimal(m.rate).times(100).toFixed():m.rate,'税额':m.tax,'金额（含税）':m.gross,...Object.fromEntries(Object.entries(tag.get(m.mx)!).filter(([k,v])=>k.startsWith('tag:')&&v).map(([k,v])=>[k.slice(4),v]))}))
- const iv:Invoice={id:v.fp,number:v.number,code:v.code,fields:{'发票类型':v.invoiceType,...(v.code?{'发票代码':v.code}:{}),'发票号码':v.number,'开票日期':v.date,'开票年份':v.year,'开具金额（不含税/元）':v.net,'开具金额（含税/元）':v.gross,'购买方名称':v.buyer,'销售方名称':v.seller},lines,files:{'发票附件':matchingFiles(files,1,v).files,'查验结果截图':matchingFiles(files,2,v).files,...(needProof.has(v.fp)?{'销售方名称不一致证明材料':matchingFiles(files,3,v).files}:{})}}
+ const iv:Invoice={id:v.fp,number:v.number,code:v.code,fields:{'发票类型':v.invoiceType,...(v.code?{'发票代码':v.code}:{}),'发票号码':v.number,'开票日期':v.date,'开票年份':v.year,'开具金额（不含税/元）':v.net,'开具金额（含税/元）':v.gross,'购买方名称':v.buyer,'销售方名称':v.seller},lines,files}
  job.invoices.push(iv)
  }
- if(!job.invoices.length||!job.files['销售合同附件'].length||job.invoices.some(v=>Object.values(v.files).some(a=>!a.length)))throw Error(j.yj+' 附件或发票关联不完整')
  jobs.push(job)
  }return jobs}
 // One destination per batch. Keep the workbook category untouched, including blank cells.
 export function buildDraftJobs(out:Result,destination:string):Job[]{
  return buildJobs(out,destination,true)
 }
+// No workbook, attachments or validation here. Reconnects always start from the same snapshot.
+export function bindPreparedJobs(prepared:Job[],destination:string){
+ const jobs=structuredClone(prepared)
+ for(const job of jobs)job.category=destination
+ return jobs
+}
 // Trial and resume may select a proper subset, but never duplicate or change a job.
 export function assertDraftQueue(out:Result,destination:string,selected:Job[]){
- const batch=buildDraftJobs(out,destination),remaining=new Map(batch.map(job=>[job.yj,job]))
+ if(!out.pass||!out.preparedJobs)throw Error('缺少有效的录入清单，请重新执行整表预检')
+ const batch=out.preparedJobs.map(job=>({...job,category:destination})),remaining=new Map(batch.map(job=>[job.yj,job]))
  if(!selected.length)throw Error('队列与预检结果不一致')
  for(const job of selected){
   const expected=remaining.get(job.yj)
@@ -46,8 +63,8 @@ export type EventRow={library?:string,time:string,key:string,contract:string,ite
 export interface Port{progress?:ProgressSink;previouslySeen?(job:Job,invoice?:Invoice):Promise<boolean>;call(op:string,data?:any):Promise<any>;navigate(op:string,data:any,next:string):Promise<void>;files(group:Record<string,string[]>):Promise<Record<string,File[]>>;record(j:Job,item:string,state:string,detail?:string):Promise<void>;guard():void}
 // A local history marker triggers one extra read from the live platform.
 export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs){
- for(const job of jobs){let item=job.ht
- const progress=async(phase:ProgressPhase,extra:Parameters<ProgressSink>[0]={})=>{await port.progress?.({phase,jobId:job.yj,invoiceId:item===job.ht?'':item,...extra})}
+ for(const job of jobs){let item=job.ht,stage:ProgressPhase='lookup-contract'
+ const progress=async(phase:ProgressPhase,extra:Parameters<ProgressSink>[0]={})=>{stage=phase;await port.progress?.({phase,jobId:job.yj,invoiceId:item===job.ht?'':item,...extra})}
  try{
  await progress('lookup-contract');port.guard();await port.record(job,item,'核对平台列表')
  // Single retries must still recognise other contracts in the full workbook.
@@ -82,7 +99,12 @@ export async function execute(port:Port,jobs:Job[],verifyOnly=false,batch=jobs){
    await port.record(job,item,'整份草稿已保存')
  }
  item=job.ht;if(!changed){await progress('return-list');await port.navigate('back',{},'list')}await port.record(job,item,'已完成');await progress('contract-complete')
- }catch(e:any){await port.progress?.({jobId:job.yj,invoiceId:item===job.ht?'':item,outcome:e instanceof DraftPauseError?'paused':'attention',detail:e.message});await port.record(job,item,'暂停待核实',e.message);throw e}
+ }catch(e){
+  const detail=draftFailure(e,stage,job,item)
+  await port.progress?.({jobId:job.yj,invoiceId:item===job.ht?'':item,outcome:e instanceof DraftPauseError?'paused':'attention',detail})
+  await port.record(job,item,'暂停待核实',detail)
+  throw e
+ }
  }}
 
 

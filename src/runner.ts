@@ -1,3 +1,4 @@
+import {guidedMessage} from './error-guide'
 import {DraftPauseError,type ProgressSink} from './draft-progress'
 import {PAGE_TRANSITION_POLL_MS,PAGE_TRANSITION_STABLE_SAMPLES,PAGE_TRANSITION_TIMEOUT_MS,waitForStablePage,readNavigationPage} from './page-transition'
 import {contractKey} from './contract-identity'
@@ -152,7 +153,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
   }
   if(state==='核对平台列表')await db.settings.delete('done:'+key+job.yj)
   if(state==='已完成')await db.keep('done:'+key+job.yj,batch)
-  },async files(group){const result:Record<string,File[]>={};for(const [k,paths] of Object.entries(group)){result[k]=[];for(const p of paths){const f=await file(root,p);const expected=out.attachments.find(x=>x.path===p)?.hash;if(expected&&await hash(f)!==expected)throw Error('附件已变化，请从头预检');result[k].push(f)}}return result},
+  },async files(group){const result:Record<string,File[]>={};for(const [k,paths] of Object.entries(group)){result[k]=[];for(const p of paths){const f=await file(root,p);const expected=out.attachments.find(x=>x.path===p)?.hash;if(expected&&await hash(f)!==expected)throw Error('附件已改变（'+k+'）：'+p);result[k].push(f)}}return result},
   async call(op,data={}){port.guard();return send(current,op,{...data,choices},b.s)},
   async navigate(op,data,next){
     port.guard();const old=current;try{await port.call(op,data)}catch(e:any){if(!/channel closed|port closed|tab was closed|execution context was destroyed|most likely because of a navigation/i.test(e.message))throw e}
@@ -178,7 +179,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
     if(!failure)await onProgress?.({phase:'export-report',detail:'队列处理完成，正在生成录入结果和操作日志。'})
     await onProgress?.({report:'writing'})
     try{await eventReport(root,rows);await onProgress?.({report:'ready'})}
-    catch(e:any){await onProgress?.({report:'failed',detail:e.message||String(e)});if(!failure)failure=e}
+    catch(e:any){await onProgress?.({report:'failed',detail:guidedMessage(e,'report')});if(!failure)failure=e}
    }
    if(failure)throw failure
   })

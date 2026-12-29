@@ -13,7 +13,14 @@ const textTypes=new Set(['文字','文本','型号','单位','姓名','电话','
 const numericTypes=new Set(['金额','税额','数量','单价'])
 
 function address(i:number):string{return i>26?address(Math.floor((i-1)/26))+address((i-1)%26+1):String.fromCharCode(i+64)}
-function context(r:Row){return Object.fromEntries(['ht','yj','fp','mx','cat','name'].filter(k=>r.d[k]).map(k=>[k,mask(k,r.d[k])]))}
+function typeFix(field:Field,expected:string){
+ if(field.t==='自动')return '请从同一版本的空白模板恢复这一列的公式，不要直接填写计算结果。'
+ if(field.t==='号码')return '请先把单元格设为“文本”，再按原件重新输入完整号码，保留开头的 0。'
+ if(field.t==='日期')return '请按年-月-日重新填写，例如 2025-03-01，不要带时分秒。'
+ if(field.t==='税率')return '请按票面填写税率，例如 13% 或 0.13。'
+ if(expected==='数值'||numericTypes.has(field.t))return '请只输入数字和小数点，去掉单位、空格和千位分隔符；如数字存为文本，请使用“转换为数字”。'
+ return '请将单元格设为“文本”，用“选择性粘贴 → 值”填入原文，不要粘贴公式或图片。'
+}
 
 function decimalValue(value:string){try{return new D(value)}catch{return null}}
 function decimalPlaces(field:Field,row:Row,c:Config,selectedCategory:string){
@@ -30,6 +37,16 @@ function decimalPlaces(field:Field,row:Row,c:Config,selectedCategory:string){
 export function validate(w:Excel.Workbook,c:Config,o:Result){
  const fs=readRows(w,c,o,{typeOnly:true})
  const contracts=o.rows[0],invoices=o.rows[2],all=[...o.rows.flat()]
+ const contractById=new Map(contracts.map(r=>[r.d.ht,r.d]))
+ const invoiceById=new Map(invoices.map(r=>[r.d.fp,r.d]))
+ function context(r:Row){
+  const invoice=r.s===2?r.d:invoiceById.get(r.d.fp),ht=r.d.ht||invoice?.ht||'',contract=contractById.get(ht)
+  const d:Record<string,string>={...r.d,ht,name:contract?.name||r.d.name,yj:r.d.yj||(ht?'YJ'+ht.slice(2):'')}
+  const result=Object.fromEntries(['ht','yj','fp','mx','cat','name'].filter(k=>d[k]).map(k=>[k,mask(k,d[k])]))
+  const number=invoice?.number||r.d.invoiceNumber
+  if(number&&/^\d+$/.test(number))result.number=number
+  return result
+ }
  const selectedCategory=String(w.getWorksheet(guide)?.getCell('B3').value||'')
  function err(r:Row,k:string,why:string,fix:string,code='E6001',expected=''){
   const index=Math.max(0,fs[r.s].findIndex(f=>f.k===k)),field=fs[r.s][index]
@@ -38,7 +55,9 @@ export function validate(w:Excel.Workbook,c:Config,o:Result){
  const unique=new Map<string,Row>()
  function remember(r:Row,k:string,key:string,desc:string){
   const old=unique.get(key)
-  if(old)err(r,k,desc+'重复，与第 '+old.r+' 行冲突','检查重复记录，修正编号或关联关系')
+  if(old)err(r,k,desc+'重复，与第 '+old.r+' 行冲突',k==='number'
+   ?'请对照原票核实两行号码。同一张发票只在“发票信息”保留一行，多条商品明细请填在“发票物资明细”。'
+   :k==='contractFile'||k==='invoiceFile'?'请核对两行附件路径和文件名，确保编号对应正确的原件，再同步总表附件路径。':'请对照两行的合同、发票及品类，修正重复的编号或关联关系。')
   else unique.set(key,r)
  }
  const names=new Map<string,Row[]>()
@@ -84,9 +103,7 @@ export function validate(w:Excel.Workbook,c:Config,o:Result){
     const why=actual.startsWith('公式')||actual==='非法类型'
      ?'单元格包含异常对象或公式'
      :'单元格数据类型与字段要求不一致'
-    const fix=actual.startsWith('公式')||actual==='非法类型'
-     ?'请保留原始值，自动计算列使用模板公式'
-     :'请按字段要求调整单元格数据类型，保留原始内容'
+    const fix=typeFix(f,expected)
     o.issues.push({level:'ERROR',code:'E1010',why,fix,sheet:sheetFor[r.s],cell:address(index+1)+r.r,r:r.r,col:index+1,field:f.n,raw:mask(f.k,value).slice(0,400),actual,expected,context:context(r)})
    }
    if(f.t==='字典'&&actual==='文本'&&!f.choices?.includes(value)){

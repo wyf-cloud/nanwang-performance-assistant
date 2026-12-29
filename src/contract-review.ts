@@ -27,7 +27,7 @@ export function contractReviewErrors(values:Data,c:Config,targets:string[],path:
   const v=typeof values[f.k]==='string'?values[f.k].trim():''
   if(f.required&&!v){errors[f.k]='请补充'+f.n;continue}
   if(!v)continue
-  if(v.length>2000||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)){errors[f.k]=f.n+'含无效字符或超过 2000 字';continue}
+  if(v.length>2000||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)){errors[f.k]=f.n+'含无效字符或超过 2000 字，请删除特殊控制字符并缩短内容';continue}
   if(f.choices&&!f.choices.includes(v))errors[f.k]='请从总表字典选择'+f.n
   if(f.k==='unit'&&!unitOptions(c,category).includes(v))errors[f.k]='请选择所选品类对应的计量单位'
   if(f.k==='signed'&&(!dateOK(v)||v<'1900-01-01'||v>now().slice(0,10)))errors[f.k]='请填写有效的合同日期，格式为 YYYY-MM-DD'

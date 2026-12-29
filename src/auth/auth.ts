@@ -1,3 +1,4 @@
+import {guidedMessage} from '../error-guide'
 import {computed,ref,shallowRef} from 'vue'
 import type {Session,User} from '@supabase/supabase-js'
 import {requireSupabase,supabaseConfigured} from '../supabase'
@@ -221,8 +222,13 @@ async function signOut(){
  profileRequest=undefined
  session.value=null;user.value=null;profile.value=null;clearDeviceSession()
  if(!supabaseConfigured)return
- const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
- if(signOutError){error.value='当前工作台已退出。登录会话清理失败，请刷新后核对。';throw Error(userErrorMessage(signOutError))}
+ try{
+  const {error:signOutError}=await requireSupabase().auth.signOut({scope:'local'})
+  if(signOutError)throw signOutError
+ }catch(cause){
+  error.value='本机工作台已退出，但未能确认登录会话已清除。\n下一步：请检查网络并刷新页面，确认已回到登录页。在公共电脑上请关闭助手窗口。'
+  throw Error(error.value,{cause})
+ }
 }
 
 async function functionErrorDetail(error:unknown):Promise<unknown>{
@@ -280,23 +286,5 @@ export function disposeAuth(){
  session.value=null;user.value=null;profile.value=null;clearDeviceSession()
 }
 
-export function userErrorMessage(e:unknown){
- const message=typeof e==='string'?e:e instanceof Error?e.message:String((e as {message?:unknown})?.message||'')
- if(!message)return '操作失败，请稍后重试。'
- if(/Invalid login credentials/i.test(message))return '邮箱或密码不正确。'
- if(/Email not confirmed/i.test(message))return '邮箱还没有完成验证，请先完成邮箱验证。'
- if(/User already registered|already been registered|email.*already.*exist/i.test(message))return '这个邮箱已经注册，请直接登录或重置密码。'
- if(/Password should be at least|password.*(minimum|at least).*characters/i.test(message))return '密码长度不符合要求，请使用至少 8 位密码。'
- if(/rate limit|too many requests/i.test(message))return '操作过于频繁，请稍后再试。'
- if(/Admin permission required|permission denied|not authorized|unauthorized|forbidden|missing authorization token|invalid session/i.test(message))return '当前账号没有管理员权限或登录状态已失效，请重新登录。'
- if(/Edge Function returned a non-2xx status code/i.test(message))return '服务器处理失败，请稍后重试。如问题持续，请联系管理员检查云端函数日志。'
- if(/Failed to fetch|NetworkError|network request failed|fetch failed/i.test(message))return '网络连接失败，请检查网络后重试。'
- if(/JWT expired|token.*expired/i.test(message))return '登录状态已过期，请重新登录。'
- if(/Invalid JWT|invalid token/i.test(message))return '登录凭证无效，请重新登录。'
- if(/not found|user.*does not exist/i.test(message))return '未找到对应账号或数据，请刷新后重试。'
- if(/duplicate key|unique constraint|23505/i.test(message))return '该信息已存在，请检查后重试。'
- if(/[㐀-鿿]/.test(message))return message
- return '操作失败，请稍后重试。'
-}
-
+export function userErrorMessage(e:unknown){return guidedMessage(e,'account')}
 export const authErrorMessage=userErrorMessage

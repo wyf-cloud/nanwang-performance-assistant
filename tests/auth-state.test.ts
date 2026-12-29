@@ -70,7 +70,7 @@ describe('authentication state ordering',()=>{
   const logout=auth.signOut()
   expect(auth.isActive.value).toBe(false);expect(auth.user.value).toBeNull()
   pending.resolve({error:Error('offline')})
-  await expect(logout).rejects.toThrow('操作失败，请稍后重试。')
+  await expect(logout).rejects.toThrow(/本机工作台已退出.*会话已清除。\n下一步：请检查网络/)
   expect(auth.user.value).toBeNull()
  })
  it('keeps a late token-refresh event from reactivating a locally signed-out workspace',async()=>{
@@ -131,7 +131,7 @@ describe('localized platform errors',()=>{
   expect(authErrorMessage(new Error('User already registered'))).toContain('邮箱已经注册')
   expect(authErrorMessage(new Error('Failed to fetch'))).toContain('网络连接失败')
   expect(authErrorMessage(new Error('permission denied'))).toContain('没有管理员权限')
-  expect(authErrorMessage(new Error('opaque SDK failure'))).toBe('操作失败，请稍后重试。')
+  expect(authErrorMessage(new Error('opaque SDK failure'))).toMatch(/^账号操作未完成。\n下一步：请核对登录邮箱和网络连接/)
  })
 })
 

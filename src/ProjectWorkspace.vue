@@ -13,7 +13,7 @@ import TargetFilterLists from './TargetFilterLists.vue'
 import {emptyTargetFilters,hasTargetForKind,normalizeTargetFilters,type TargetFilters} from './target-filters'
 import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
-import {userErrorMessage} from './auth/auth'
+import {guidedMessage,type Area} from './error-guide'
 import {isImportableRecognition} from './recognition-list'
 import {selectAttachmentPage} from './attachment-list'
 
@@ -38,7 +38,7 @@ const duplicateNameExample=computed(()=>duplicateNamePosition.value==='prefix'?'
 async function flushSettings(){
  if(saveTimer){window.clearTimeout(saveTimer);saveTimer=undefined}
  const pending=pendingSettings;pendingSettings=undefined
- if(pending)try{await db.keep('ai:'+pending.library,pending.value)}catch(error){localError.value='筛选设置保存失败，'+userErrorMessage(error)}
+ if(pending)try{await db.keep('ai:'+pending.library,pending.value)}catch(error){localError.value='筛选设置保存失败，'+guidedMessage(error,'library')}
 }
 async function loadSettings(){
  const library=props.library,version=++settingsVersion
@@ -52,7 +52,7 @@ async function loadSettings(){
   targetFilters.value=normalizeTargetFilters(saved?.targetFilters||saved?.targetModels||'')
   autoRenameDuplicates.value=saved?.autoRenameDuplicates!==false
   duplicateNamePosition.value=saved?.duplicateNamePosition==='prefix'?'prefix':'suffix'
- }catch(error){localError.value='筛选设置读取失败，'+userErrorMessage(error)}
+ }catch(error){localError.value='筛选设置读取失败，'+guidedMessage(error,'library')}
  finally{if(library===props.library&&version===settingsVersion)settingsLoading.value=false}
 }
 function saveSettings(){
@@ -75,10 +75,14 @@ function reloadSavedApiKey(event:StorageEvent){
 }
 window.addEventListener('storage',reloadSavedApiKey)
 onUnmounted(()=>{settingsVersion++;window.removeEventListener('storage',reloadSavedApiKey);void flushSettings();controller?.abort()})
+function fail(error:unknown,area:Area){
+ status.value=''
+ localError.value=guidedMessage(error,area)
+}
 async function scanNow(){
- if(!props.root)throw Error('请先打开资料库')
+ if(!props.root)return fail('请先打开资料库','scan')
  loading.value=true;localError.value='';status.value='正在扫描项目文件夹'
- try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
+ try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){fail(e,'scan')}finally{loading.value=false}
 }
 function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[];selectedPaths.value=selectAttachmentPage(selectedPaths.value,docs,on,scan.value?.files||[])}
 async function syncPaths(){
@@ -89,18 +93,19 @@ async function syncPaths(){
   status.value=result.updated?`已同步 ${result.updatedPaths} 个附件路径，更新 ${result.updated} 个单元格（${summary}）。新增合同 ${result.addedContracts} 行、发票 ${result.addedInvoices} 行。备份保存在 ${result.backup}`:`已核对 ${result.scanned} 个附件，总表附件路径无需更新。`
   if(result.warnings.length)status.value+=`\n待核对 ${result.warnings.length} 项\n`+result.warnings.join('\n')
   emit('changed');if(result.warnings.length)ElMessage.warning('附件同步已完成，部分资料需要核对');else ElMessage.success(result.updated?'已写入并复读验证全部附件路径':'附件路径已是最新')
- }catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
+ }catch(e:any){fail(e,'sync')}finally{loading.value=false}
 }
 async function refreshModels(test=false){
  localError.value='';connected.value=false
- try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){localError.value=userErrorMessage(e)}
+ try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){fail(e,'model')}
 }
 async function startRecognition(){
- if(!apiKey.value.trim())throw Error('请输入 DeepSeek API Key')
+ if(!apiKey.value.trim())return fail('请输入 DeepSeek API Key','model')
  const targets=activeFilters.value
- if(missingFilter.value)throw Error('请为所选资料添加对应的合同或发票筛选条件')
- const docs=selectedDocs.value;if(!docs.length)throw Error('请勾选合同和/或发票文件')
- if(docs.some(x=>x.size>100*1024*1024))throw Error('选择的文件超过 DeepSeek OCR 的单文件上限 100 MiB')
+ if(missingFilter.value)return fail('请为所选资料添加对应的合同或发票筛选条件','ai')
+ const docs=selectedDocs.value;if(!docs.length)return fail('请勾选要识别的合同或发票文件','ai')
+ const large=docs.find(x=>x.size>100*1024*1024)
+ if(large)return fail('文件“'+large.name+'”超过 100 MiB，请压缩或拆分后重新扫描。','ai')
  acceptedPaths.value=[];records.value=[];controller=new AbortController();loading.value=true;localError.value=''
  try{
   records.value=await recognizeDocuments(docs,{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
@@ -108,7 +113,7 @@ async function startRecognition(){
   const readyRecords=records.value.filter(x=>x.status==='ready'),selected=new Set(readyRecords.filter(x=>x.kind==='invoice').map(x=>x.document.path)),contractProjects=new Set<string>()
   for(const record of readyRecords.filter(x=>x.kind==='contract').sort((a,b)=>a.document.path.localeCompare(b.document.path,'zh-CN'))){if(contractProjects.has(record.document.projectPath))continue;contractProjects.add(record.document.projectPath);selected.add(record.document.path)}
   acceptedPaths.value=[...selected]
- }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;loading.value=false}
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else fail(e,'ai')}finally{controller=undefined;loading.value=false}
 }
 function updateReview(record:Recognition){records.value=records.value.map(r=>r.document.path===record.document.path?record:r)}
 async function retryRecognition(record:Recognition){
@@ -116,7 +121,7 @@ async function retryRecognition(record:Recognition){
  const targets=activeFilters.value
  if(!apiKey.value.trim()){localError.value='请输入 DeepSeek API Key 后重新识别';return}
  if(!hasTargetForKind(targets,record.kind)){localError.value='请添加对应的合同或发票筛选条件后重新识别';return}
- if(record.document.size>100*1024*1024){localError.value='该文件超过 DeepSeek OCR 的单文件上限 100 MiB';return}
+ if(record.document.size>100*1024*1024){fail('文件“'+record.document.name+'”超过 100 MiB，请压缩或拆分后重新扫描。','ai');return}
  retryingPath.value=record.document.path;controller=new AbortController();loading.value=true;localError.value=''
  try{
   const [next]=await recognizeDocuments([record.document],{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
@@ -127,11 +132,11 @@ async function retryRecognition(record:Recognition){
   acceptedPaths.value=[...selected]
   status.value=next.status==='error'?`单文件重新识别仍失败：${next.reason}`:`已重新识别 ${record.document.name}，状态：${next.status==='ready'?'可导入':next.status==='review'?'待复核':next.status==='no-match'?'未命中':'混合型号'}`
   if(next.status==='error')ElMessage.warning('该文件重新识别仍失败，可查看详情后再次重试');else ElMessage.success(status.value)
- }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else localError.value=userErrorMessage(e)}finally{controller=undefined;retryingPath.value='';loading.value=false}
+ }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else fail(e,'ai')}finally{controller=undefined;retryingPath.value='';loading.value=false}
 }
 function cancel(){controller?.abort(new DOMException('用户停止识别','AbortError'))}
 async function importResults(){
- if(!chosenRecognitions.value.length)throw Error('请勾选至少一份“可导入”识别结果')
+ if(!chosenRecognitions.value.length)return fail('请勾选至少一份“可导入”识别结果','import')
  const pending=chosenRecognitions.value.filter(record=>record.status!=='ready')
  if(pending.length){
   const names=pending.map(record=>record.document.name).join('、')
@@ -159,7 +164,7 @@ async function importResults(){
   status.value=`导入并复读验证完成。合同新增 ${result.contractsAdded}、补全 ${result.contractsMerged}；发票新增 ${result.invoicesAdded}、补全 ${result.invoicesMerged}；写入 ${result.detailsAdded} 条物资明细。${result.renamedContracts?.length?`自动编号 ${result.renamedContracts.length} 个合同名称：${result.renamedContracts.map((x:any)=>`${x.from} → ${x.to}`).join('、')}。`:''}备份：${result.backup}`
   emit('changed')
   ElMessage.success('AI 识别结果已写入并复读验证')
- }catch(e:any){localError.value=userErrorMessage(e)}finally{loading.value=false}
+ }catch(e:any){fail(e,'import')}finally{loading.value=false}
 }
 </script>
 <template>
@@ -170,10 +175,10 @@ async function importResults(){
    <div class="workspace-actions"><div><b>{{scan?`${scan.projects.length} 个项目 · ${scan.contracts.length} 份合同文件 · ${scan.invoices.length} 张发票`:'尚未扫描'}}</b><small>实际项目统一放在 {{projectDataDir}} 内，合同直接放在合同附件目录，发票按逐票目录归档，分别放入发票、查验截图和更名证明。</small></div><button class="text" :disabled="!scan||loading" title="选择所有项目的发票，包含其他分页和筛选外的文件" @click="toggleKind(1,true)">全选发票</button><button class="text" :disabled="!scan||loading" title="选择所有项目的合同，包含其他分页和筛选外的文件" @click="toggleKind(0,true)">全选合同</button><button class="text" :disabled="!selectedPaths.length||loading" @click="selectedPaths=[]">清除选择</button></div>
    <div v-if="scan&&!scan.projects.length" class="muted">未发现完整项目目录，请在 {{projectDataDir}} 内创建项目，并确认每个项目均包含 {{projectDirs.join('、')}}。</div>
    <ProjectAttachmentList v-if="scan?.projects.length" :scan="scan" v-model:selected-paths="selectedPaths" :disabled="loading||!!busy"/>
-   <div v-if="scan?.unsupported.length" class="scan-warning"><TriangleAlert/>有 {{scan.unsupported.length}} 个发票目录内文件格式未支持，当前识别格式为 PDF、JPG、JPEG、PNG。</div>
+   <div v-if="scan?.unsupported.length" class="scan-warning"><TriangleAlert/>有 {{scan.unsupported.length}} 个发票目录内文件格式未支持，请将原件转换为 PDF、JPG、JPEG 或 PNG 后重新扫描，直接改扩展名无效。</div>
    <div class="workspace-actions"><div><b>已选 {{selectedDocs.length}} 个文件 · {{bytes(totalSelectedSize)}}</b><small>同步会扫描全部项目的四类附件，无需勾选。勾选仅用于 AI 识别合同和发票。</small></div><button :disabled="!root||loading||!!busy" @click="syncPaths"><RefreshCw/>同步总表附件路径</button></div>
   </template>
-  <div v-if="localError" class="workspace-error"><TriangleAlert/>{{localError}}</div><p v-if="status&&!loading" class="workspace-status"><Check/>{{status}}</p>
+  <div v-if="localError" class="workspace-error" role="alert"><TriangleAlert/>{{localError}}</div><p v-if="status&&!loading" class="workspace-status"><Check/>{{status}}</p>
  </section>
  <section class="block ai-settings">
   <div class="workspace-title ai-settings-heading">

@@ -161,7 +161,16 @@ else {
             buttons:['取消登录','确认本机登录'],defaultId:0,cancelId:0,noLink:true})
           return result.response===1
         },
-        notify:async(ok,message)=>{publish({title:ok?'本机验证通过':'本机验证失败',message});if(!ok)await dialog.showMessageBox(window,{type:'warning',title:'电脑绑定验证',message,buttons:['确定']})},
+        notify:async(ok,message)=>{
+          if(!ok){
+            if(/timeout|fetch failed|network|超时/i.test(message))message='连接器没有收到验证结果。请检查网络，再从官网登录。'
+            else if(/过期|失效|expired/i.test(message))message='这次登录请求已失效。请返回官网重新登录，核对新确认码。'
+            else if(/设备绑定|设备密钥|绑定密钥|公钥/.test(message))message='本机的设备信息未通过验证。请使用账号已绑定的电脑，或请管理员核对绑定码。'
+            else message='电脑登录验证未完成。请从官网重新登录，核对两处确认码。仍失败时请联系管理员检查账号和连接器版本。'
+          }
+          publish({title:ok?'本机验证通过':'本机验证失败',message})
+          if(!ok)await dialog.showMessageBox(window,{type:'warning',title:'电脑绑定验证',message,buttons:['确定']})
+        },
         log
       })
       localDeviceLogin=handle
@@ -188,7 +197,7 @@ else {
         await new Promise((resolve,reject)=>{const child=spawn('notepad.exe',[reportPath],{detached:true,stdio:'ignore',windowsHide:false});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve()})})
         log('已生成并打开电脑设备绑定码')
         return {ok:true,message:'设备绑定码已在记事本中打开，请将公钥交给管理员登记。',path:reportPath}
-      }catch(error){const saved=reportPath&&fs.existsSync(reportPath);return {ok:false,message:saved?`绑定码已保存到 ${reportPath}，记事本启动失败，请手动打开该文件。`:(error?.message||'设备绑定码导出失败，请稍后重试。'),path:saved?reportPath:undefined}}
+      }catch(error){const saved=reportPath&&fs.existsSync(reportPath);return {ok:false,message:saved?`绑定码已保存到 ${reportPath}，记事本启动失败，请手动打开该文件。`:(/密钥/.test(error?.message||'')?'本机绑定信息不可用。请使用原 Windows 账号打开连接器，并联系管理员核对设备绑定。':'设备绑定码未能写入。请检查“文档”文件夹写入权限和磁盘剩余空间，再重新导出。'),path:saved?reportPath:undefined}}
     })
     showWindow()
     refresh(true)

@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import {guidedMessage} from './error-guide'
 import {computed,ref,onMounted} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {RefreshCw,ShieldCheck,UserCheck,UserX,X} from 'lucide-vue-next'
-import {adminSetDevicePublicKey,authErrorMessage,useAuth,type AdminUser, type ProfileRole} from './auth/auth'
+import {adminSetDevicePublicKey,useAuth,type AdminUser, type ProfileRole} from './auth/auth'
 
 const emit=defineEmits<{close:[]}>()
 const auth=useAuth()
@@ -32,7 +33,7 @@ const filtered=computed(()=>users.value.filter(user=>
 async function load(){
  loading.value=true;error.value=''
  try{users.value=await auth.adminListUsers()}
- catch(e){error.value=authErrorMessage(e)}finally{loading.value=false}
+ catch(e){error.value=guidedMessage(e,'admin')}finally{loading.value=false}
 }
 async function action(user:AdminUser,kind:'approve'|'disable'|'reject'|'restore'|'set-role'|'delete',nextRole?:ProfileRole){
  const key=user.id+kind
@@ -46,7 +47,7 @@ async function action(user:AdminUser,kind:'approve'|'disable'|'reject'|'restore'
   await auth.adminUserAction(user.id,kind,nextRole)
   ElMessage.success('账号状态已更新')
   await load()
- }catch(e){error.value=authErrorMessage(e)}finally{actionBusy.value=''}
+ }catch(e){error.value=guidedMessage(e,'admin')}finally{actionBusy.value=''}
 }
 function toIso(value:string){return value?new Date(value).toISOString():null}
 function toLocalInput(value:string|null){if(!value)return '';const d=new Date(value);return new Date(d.getTime()-d.getTimezoneOffset()*60_000).toISOString().slice(0,16)}
@@ -55,7 +56,7 @@ async function createUser(){
  createError.value='';createBusy.value=true
  if(!validWindow(newUser.value.accessStartsAt,newUser.value.accessExpiresAt)){createError.value='到期时间必须晚于开始时间。';createBusy.value=false;return}
  try{await auth.adminCreateUser({...newUser.value,accessStartsAt:toIso(newUser.value.accessStartsAt)||undefined,accessExpiresAt:toIso(newUser.value.accessExpiresAt)||undefined});ElMessage.success('账号已创建');showCreate.value=false;newUser.value={email:'',password:'',displayName:'',department:'',role:'user',active:true,accessStartsAt:'',accessExpiresAt:''};await load()}
- catch(e){createError.value=authErrorMessage(e)}finally{createBusy.value=false}
+ catch(e){createError.value=guidedMessage(e,'admin')}finally{createBusy.value=false}
 }
 async function resetUserPassword(user:AdminUser){
  if(actionBusy.value)return
@@ -63,7 +64,7 @@ async function resetUserPassword(user:AdminUser){
   const {value}=await ElMessageBox.prompt(`为 ${user.email} 设置新的登录密码，保存后请通过私密渠道告知用户。`,'重设用户密码',{inputType:'password',inputValidator:value=>(value||'').length>=8||'密码至少 8 位',confirmButtonText:'保存密码',cancelButtonText:'取消',closeOnClickModal:false})
   actionBusy.value=user.id+'reset-password';error.value=''
   try{const result=await auth.adminResetPassword(user.id,value);if(result.warning)ElMessage.warning(result.warning);else ElMessage.success('用户密码已重设')}
-  catch(e){error.value=authErrorMessage(e)}finally{actionBusy.value=''}
+  catch(e){error.value=guidedMessage(e,'admin')}finally{actionBusy.value=''}
  }catch{/* The administrator cancelled the password dialog. */}
 }
 
@@ -74,7 +75,7 @@ async function saveValidity(){
  if(!validWindow(validityForm.value.accessStartsAt,validityForm.value.accessExpiresAt)){validityError.value='到期时间必须晚于开始时间。';return}
  validityBusy.value=true
  try{await auth.adminUserAction(target.id,'set-validity',undefined,{accessStartsAt:toIso(validityForm.value.accessStartsAt),accessExpiresAt:toIso(validityForm.value.accessExpiresAt)});ElMessage.success('账号使用期限已更新');validityUser.value=undefined;await load()}
- catch(e){validityError.value=authErrorMessage(e)}finally{validityBusy.value=false}
+ catch(e){validityError.value=guidedMessage(e,'admin')}finally{validityBusy.value=false}
 }
 function validityText(user:AdminUser){if(!user.access_starts_at&&!user.access_expires_at)return '长期有效';return `${user.access_starts_at?date(user.access_starts_at):'立即生效'} 至 ${user.access_expires_at?date(user.access_expires_at):'长期'}`}
 function editDeviceBinding(user:AdminUser){deviceUser.value=user;deviceError.value='';deviceForm.value={publicKey:user.device_public_key||''}}
@@ -88,7 +89,7 @@ async function saveDeviceBinding(){
  }
  deviceBusy.value=true
  try{await adminSetDevicePublicKey(target.id,publicKey||null);ElMessage.success(publicKey?'设备密钥绑定已保存':'已清除设备密钥绑定');deviceUser.value=undefined;await load()}
- catch(e){deviceError.value=authErrorMessage(e)}finally{deviceBusy.value=false}
+ catch(e){deviceError.value=guidedMessage(e,'admin')}finally{deviceBusy.value=false}
 }
 
 function date(value:string|null){return value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—'}

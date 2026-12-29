@@ -1,3 +1,4 @@
+import {guidedMessage} from './error-guide'
 import {requireSupabase} from './supabase'
 import type {DeviceIdentity} from './device-binding'
 import {normalizeCpuSerial,normalizeMacAddresses} from './device-binding'
@@ -65,7 +66,7 @@ export function browserConnectionInfo(status:BrowserStatus|null,failure?:Browser
  return {
   label:checking?'正在检查连接器':failure?labels[failure.kind]:status?needsBridgeUpgrade(status)?'连接器需要更新':'连接器已连接':'连接器尚未检查',
   version,
-  hint:failure?.message||(status?'连接器负责连接本机南网浏览器，首次使用请手动登录南网平台。':'草稿录入需要本机连接器。请确认连接器已启动后刷新页面列表，资料工作台和数据预检可继续使用。')
+  hint:failure?guidedMessage(failure,'connection'):(status?'连接器负责连接本机南网浏览器，首次使用请手动登录南网平台。':'草稿录入需要本机连接器。请确认连接器已启动后刷新页面列表，资料工作台和数据预检可继续使用。')
  }
 }
 

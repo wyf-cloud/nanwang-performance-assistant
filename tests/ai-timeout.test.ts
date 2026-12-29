@@ -28,7 +28,7 @@ describe('AI 请求等待上限',()=>{
   const {fetcher,urls}=deferredFetch(),result=recognizeDocuments([document],{apiKey:'fixture-key',model:'fixture-model'},sampleConfig(),['SCB'],()=>{},fetcher)
   await vi.waitFor(()=>expect(urls.some(url=>url.endsWith('/chat/completions'))).toBe(true))
   controller.abort(new DOMException('timeout','TimeoutError'))
-  expect((await result)[0]).toMatchObject({status:'error',reason:'字段提取等待超过 180 秒，请检查网络后重试'})
+  expect((await result)[0]).toMatchObject({status:'error',reason:'字段提取等待超过 180 秒。\n下一步：请检查网络后重试。'})
   expect(timeout).toHaveBeenCalledWith(AI_EXTRACTION_TIMEOUT_MS)
   expect(urls.filter(url=>url.endsWith('/chat/completions'))).toHaveLength(1)
  })

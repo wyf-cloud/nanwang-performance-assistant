@@ -221,14 +221,19 @@ export function readRows(w:Excel.Workbook,config:Config,out:Result,options:{type
  return [fs[0],fs[0],fs[1],fs[2],fs[2]]
 }
 export {migrated} from './migrate'
-export function issueValues(x:Issue){const d=x.context;return [x.level,x.code,x.sheet,x.r||'',x.col||'',x.cell,x.field,d.ht,d.name,d.yj,d.fp,d.mx,d.cat,x.raw,x.actual,x.expected,x.why,x.fix]}
-export const columns=['级别','代码','工作表','行','列','单元格','字段','合同ID','合同名称','业绩ID','发票ID','明细ID','品类','原值','实际类型','预期','问题','修改建议']
+export function issueValues(x:Issue,redact=false){
+ const d=x.context
+ const number=redact?mask('number',d.number||''):d.number
+ const path=redact?mask('path',d.path||'').replace(/\d{8,}/g,n=>'***'+n.slice(-4)):d.path
+ return [x.level,x.code,x.sheet,x.r||'',x.col||'',x.cell,x.field,d.ht,redact?mask('name',d.name||''):d.name,d.yj,d.fp,d.mx,d.cat,x.raw,x.actual,x.expected,x.why,x.fix,number,path]
+}
+export const columns=['级别','代码','工作表','行','列','单元格','字段','合同ID','合同名称','业绩ID','发票ID','明细ID','品类','原值','实际类型','预期','问题','修改建议','发票号码','关联路径']
 export function totals(o:Result){return ['ERROR','REVIEW','WARNING'].map(l=>o.issues.filter(x=>x.level===l).length)}
-export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式','整份总表 · 数据类型、重复记录和字典选项值'],...tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length]),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
-export function log(o:Result){return '\uFEFF南网业绩助手  /  数据校验日志\r\n'+summary(o).map(a=>a.join('：')).join('\r\n')+'\r\n'+o.issues.map(x=>'\r\n'+issueValues(x).map((v,i)=>v==null||v===''?'':columns[i]+'：'+String(v).replace(/[\r\n\t]/g,' ')).filter(Boolean).join('\r\n')).join('\r\n')+'\r\n'}
+export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式','整份总表 · 数据类型、重复、字典及合同、发票、明细和附件关联'],...tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length]),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
+export function log(o:Result){return '\uFEFF南网业绩助手  /  数据校验日志\r\n'+summary(o).map(a=>a.join('：')).join('\r\n')+'\r\n'+o.issues.map(x=>'\r\n'+issueValues(x,true).map((v,i)=>v==null||v===''?'':columns[i]+'：'+String(v).replace(/[\r\n\t]/g,' ')).filter(Boolean).join('\r\n')).join('\r\n')+'\r\n'}
 export function report(o:Result){const w=new Excel.Workbook(),s=grid(w,'检查结果汇总',['检查项目','结果']);s.getColumn(1).width=25;s.getColumn(2).width=64;summary(o).forEach(a=>{const r=s.addRow(a);label(r.getCell(1),pale,navy)})
- const sheets=['字段错误明细','业务逻辑错误','附件检查结果','待核实及警告'].map(n=>{const sh=grid(w,n,columns);[9,13,14,16,17,18].forEach(i=>sh.getColumn(i).width=i>15?50:30);return sh})
- o.issues.forEach(x=>{const sh=sheets[x.level!=='ERROR'?3:x.code.startsWith('E5')?2:/^E[467]/.test(x.code)?1:0];const r=sh.addRow(issueValues(x));r.height=45;r.eachCell(v=>label(v,x.level==='ERROR'?'FFF0EE':x.level==='REVIEW'?'FFE6CF':'FFFADE',navy,false))});return output(w)}
+ const sheets=['字段错误明细','业务逻辑错误','附件检查结果','待核实及警告'].map(n=>{const sh=grid(w,n,columns);[9,13,14,16,17,18].forEach(i=>sh.getColumn(i).width=i>15?50:30);sh.getColumn(19).width=26;sh.getColumn(20).width=75;return sh})
+ o.issues.forEach(x=>{const sh=sheets[x.level!=='ERROR'?3:x.code.startsWith('E5')?2:/^E[467]/.test(x.code)?1:0];const r=sh.addRow(issueValues(x));r.height=x.context.path?Math.min(400,Math.max(80,Math.ceil(x.context.path.length/34)*20)):45;r.eachCell(v=>label(v,x.level==='ERROR'?'FFF0EE':x.level==='REVIEW'?'FFE6CF':'FFFADE',navy,false))});return output(w)}
 export type PreflightCellMark={sheet:string,cell:string,originalFont:unknown,originalNote:unknown,appliedNote:string}
 function cloneValue<T>(value:T):T{return value==null?value:JSON.parse(JSON.stringify(value)) as T}
 function noteText(note:unknown):string{
@@ -284,7 +289,7 @@ export async function updatePreflightAnnotations(buf:Uint8Array,issues:Issue[],p
  }
  for(const entry of grouped.values()){
   const cell=w.getWorksheet(entry.sheet)!.getCell(entry.cell),originalFont=cloneValue(cell.font||{}),originalNote=cloneValue(cell.note)
-  const reasons=[...new Set(entry.issues.map(x=>`${x.code} ${x.field}：${x.why}${x.expected?`（要求：${x.expected}）`:''}${x.fix?`。处理建议：${x.fix}`:''}`))]
+  const reasons=[...new Set(entry.issues.map(x=>`${x.code} ${x.field}：${x.why}${x.context.name?'；合同：'+x.context.name:''}${x.context.number?'；发票号码：'+x.context.number:''}${x.context.path?'；路径：'+x.context.path:''}${x.expected?`（要求：${x.expected}）`:''}${x.fix?`。处理建议：${x.fix}`:''}`))]
   const appliedNote='数据预检错误\n'+reasons.join('\n')
   cell.style={...cloneValue(cell.style),font:{...cloneValue(cell.font||{}),color:{argb:'FFFF0000'}}}
   cell.note=appliedNote
