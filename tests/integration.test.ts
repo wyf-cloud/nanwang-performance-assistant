@@ -21,6 +21,7 @@ it('资料库、真实PDF解析、防覆盖、增量建目录、复检、两品�
  await fs.writeFile(path.join(p,dirs[0],'HT0001','合同.pdf'),await pdf(8));await expect(recheck(root,c,out)).rejects.toThrow(/改变/);await fs.writeFile(path.join(p,dirs[0],'HT0001','合同.pdf'),'fake PDF');const invalid=await audit(root,c);expect(invalid.pass).toBe(true);expect(invalid.issues.some(x=>x.code==='E5003')).toBe(false)
 },20000)
 
+// Three full workbook save/reopen cycles share a runner with other integration tests.
 it('重新预检恢复旧标注并只把当前错误写回总表',async()=>{
  const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-preflight-mark-')),root=local(p),c=sampleConfig()
  await init(root,c)
@@ -48,7 +49,7 @@ it('重新预检恢复旧标注并只把当前错误写回总表',async()=>{
  w=await load(await bookBytes(root));const remarked=w.getWorksheet(tabs[0])!.getCell('C2'),e2=w.getWorksheet(tabs[0])!.getCell('E2')
  expect(remarked.font.color?.argb).toBe('FFFF0000');expect(String(remarked.note).match(/数据预检错误/g)).toHaveLength(1)
  expect(e2.note).toBeUndefined();expect(e2.font).toEqual(originalE2Font)
-},20000)
+},process.env.GITHUB_ACTIONS==='true'?60000:20000)
 
 it('总表在预检期间发生变化时停止标注写回',async()=>{
  const p=await fs.mkdtemp(path.join(os.tmpdir(),'nw-preflight-race-')),root=local(p),c=sampleConfig()

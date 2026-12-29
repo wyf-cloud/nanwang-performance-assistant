@@ -272,7 +272,9 @@ export async function updatePreflightAnnotations(buf:Uint8Array,issues:Issue[],p
  // while dropping the local mark-state entry or cell note.
  for(const name of contractsOnly?[tabs[0]]:tabs){
   const sheet=w.getWorksheet(name);if(!sheet)continue
-  for(let row=2;row<=sheet.actualRowCount;row++)for(let col=1;col<=sheet.actualColumnCount;col++){
+  // Both ExcelJS getters scan the sheet. Clearing notes/styles leaves these counts unchanged.
+  const rowCount=sheet.actualRowCount,columnCount=sheet.actualColumnCount
+  for(let row=2;row<=rowCount;row++)for(let col=1;col<=columnCount;col++){
    const cell=sheet.getCell(row,col)
    if(cell.font?.color?.argb?.toUpperCase()==='FFFF0000'){
     cell.style={...cloneValue(cell.style),font:{...cloneValue(cell.font||{}),color:{argb:'FF000000'}}}
