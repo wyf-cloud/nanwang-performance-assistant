@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {matchesModel} from '../src/model-match'
 import {classifyRecognition,recognizeDocuments,type Recognition} from '../src/ai'
-import {filterRecognitions} from '../src/recognition-list'
+import {applySingleRetry,selectedFailures,filterRecognitions} from '../src/recognition-list'
 import {sampleConfig,fields,tabs,dirs} from '../src/model'
 import {local} from '../tools/local'
 import {init,write,bookBytes} from '../src/library'
@@ -85,3 +85,52 @@ it('确认复核后的混合发票只导入命中型号明细',async()=>{const f
 },15000)
 
 it('逐页重试接收 OCR 明确结束的空白页，仍枚举其余页',async()=>{const r=await pdfRecord();let calls=0;const out=await recognizeDocuments([r.document],{apiKey:'fixture',model:'fixture'},config,['SCB'],()=>{},async url=>{if(String(url).endsWith('/ocr')){calls++;return Response.json({pages:[{text:calls===3?'':'SCB13-800/10',finish_reason:calls===1?'length':'stop'}]})}return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(contract)}}]})});expect(out[0]!.status).toBe('review');expect(calls).toBe(3)})
+
+describe('失败文件单条重新识别',()=>{
+ function failed(kind:'invoice'|'contract'='invoice'){
+  const r=record(kind);r.status='error';r.reason='识别失败';r.extracted=undefined
+  return r
+ }
+ it('只替换选中的完整路径，同名文件、已复核结果和原导入选择保留',()=>{
+  const a=failed(),b=failed(),reviewed=record('contract')
+  b.document.path=b.document.path.replace('项目甲','项目乙')
+  const next=record()
+  const old=[b,reviewed,a],selected=[reviewed.document.path]
+  const result=applySingleRetry(old,selected,a.document.path,next)
+  expect(result.records[0]).toBe(b);expect(result.records[1]).toBe(reviewed)
+  expect(result.records[2]).toBe(next);expect(old[2].status).toBe('error')
+  expect(result.selectedPaths).toEqual([...selected,next.document.path])
+  expect(()=>applySingleRetry(old,selected,b.document.path,next)).toThrow('记录已变化')
+  expect(()=>applySingleRetry(result.records,selected,a.document.path,next)).toThrow('记录已变化')
+ })
+ it('同项目已有选中合同时重试成功不抢占原来的单选',()=>{
+  const a=failed('contract'),other=record('contract')
+  other.document.path+='-副本.pdf'
+  const result=applySingleRetry([a,other],[other.document.path],a.document.path,record('contract'))
+  expect(result.selectedPaths).toEqual([other.document.path])
+ })
+ it.each(['error','review','mixed','no-match'] as const)('重试结果为 %s 时不自动加入导入',status=>{
+  const a=failed(),next=record();next.status=status
+  const result=applySingleRetry([a],[],a.document.path,next)
+  expect(result.records[0]).toBe(next);expect(result.selectedPaths).toEqual([])
+ })
+})
+
+it('批量重试只处理已选失败路径，重名不串行、重复不重跑，部分失败可继续',()=>{
+ const items=['甲','乙','丙','丁','戊'].map((name,i)=>{
+  const r=record(i===1?'contract':'invoice')
+  r.document.path=name+'/'+r.document.name
+  if(i!==2)r.status='error'
+  return r
+ })
+ const paths=items.slice(0,4).map(r=>r.document.path)
+ const queue=selectedFailures(items,[...paths,paths[0],'已删除.pdf'])
+ expect(queue).toEqual([items[0],items[1],items[3]])
+ let state={records:items,selectedPaths:[paths[2]]}
+ for(const item of queue){
+  state=applySingleRetry(state.records,state.selectedPaths,item.document.path,{...item,status:item===items[1]?'error':'ready'})
+ }
+ expect(selectedFailures(state.records,paths)).toEqual([items[1]])
+ expect(state.selectedPaths).toEqual([paths[2],paths[0],paths[3]])
+ expect(state.records[2]).toBe(items[2]);expect(state.records[4]).toBe(items[4])
+})

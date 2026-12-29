@@ -4,7 +4,7 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import {BrainCircuit,RefreshCw,FolderSearch,ScanLine,KeyRound,LoaderCircle,Check,TriangleAlert,X} from 'lucide-vue-next'
 import {db as legacyDb,type LocalDB} from './runner'
 import {apiKeyStorageName,accountApiKeyStorageName,loadSavedApiKey,saveApiKey} from './ai-credentials'
-import type {Root} from './library'
+import {file,type Root} from './library'
 import type {Config} from './model'
 import {classifyRecognition,DEFAULT_AI_MODEL,listAIModels,testAIConnection,recognizeDocuments,type Recognition} from './ai'
 import {projectDirs,projectDataDir} from './model'
@@ -14,7 +14,7 @@ import {emptyTargetFilters,hasTargetForKind,normalizeTargetFilters,type TargetFi
 import ProjectAttachmentList from './ProjectAttachmentList.vue'
 import {scanProjects,type ProjectScan} from './project'
 import {guidedMessage,type Area} from './error-guide'
-import {isImportableRecognition} from './recognition-list'
+import {applySingleRetry,isImportableRecognition,selectedFailures} from './recognition-list'
 import {selectAttachmentPage} from './attachment-list'
 
 const props=defineProps<{root?:Root;config:Config;library:string;busy:string;database?:LocalDB;accountId?:string;runWorker:(kind:string,result?:any)=>Promise<any>}>()
@@ -26,6 +26,8 @@ const scan=ref<ProjectScan>(),scanError=ref(''),model=ref(DEFAULT_AI_MODEL),mode
 let controller:AbortController|undefined,saveTimer:number|undefined,settingsVersion=0
 const settingsLoading=ref(true)
 let pendingSettings:{library:string;value:Record<string,unknown>}|undefined
+const retrySelection=ref<string[]>([])
+const failedSelection=computed(()=>selectedFailures(records.value,retrySelection.value))
 const selectedPathSet=computed(()=>new Set(selectedPaths.value))
 const selectedDocs=computed(()=>scan.value?.files.filter(x=>selectedPathSet.value.has(x.path)&&x.directory<2)||[])
 const eligible=computed(()=>records.value.filter(isImportableRecognition))
@@ -61,7 +63,7 @@ function saveSettings(){
  pendingSettings={library:props.library,value:{model:model.value,targetFilters:JSON.parse(JSON.stringify(targetFilters.value)),autoRenameDuplicates:autoRenameDuplicates.value,duplicateNamePosition:duplicateNamePosition.value}}
  saveTimer=window.setTimeout(()=>void flushSettings(),400)
 }
-watch(()=>props.library,()=>{records.value=[];acceptedPaths.value=[];void loadSettings()},{immediate:true})
+watch(()=>props.library,()=>{retrySelection.value=[];records.value=[];acceptedPaths.value=[];void loadSettings()},{immediate:true})
 watch([model,targetFilters,autoRenameDuplicates,duplicateNamePosition],saveSettings,{deep:true,flush:'sync'})
 watch(activeFilters,()=>{if(records.value.length){records.value=records.value.map(r=>classifyRecognition(r,activeFilters.value,props.config));acceptedPaths.value=acceptedPaths.value.filter(path=>records.value.some(r=>r.document.path===path&&r.status==='ready'))}})
 watch(apiKey,()=>{connected.value=false})
@@ -82,7 +84,7 @@ function fail(error:unknown,area:Area){
 async function scanNow(){
  if(!props.root)return fail('请先打开资料库','scan')
  loading.value=true;localError.value='';status.value='正在扫描项目文件夹'
- try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){fail(e,'scan')}finally{loading.value=false}
+ try{const result=await props.runWorker('project-scan') as ProjectScan;scan.value=result;selectedPaths.value=[];retrySelection.value=[];records.value=[];acceptedPaths.value=[];status.value=`扫描完成，共发现 ${result.projects.length} 个项目、${result.invoices.length} 个发票文件和 ${result.contracts.length} 个合同文件`;ElMessage.success(status.value)}catch(e:any){fail(e,'scan')}finally{loading.value=false}
 }
 function toggleKind(kind:0|1,on:boolean){const docs=scan.value?.files.filter(x=>x.directory===kind)||[];selectedPaths.value=selectAttachmentPage(selectedPaths.value,docs,on,scan.value?.files||[])}
 async function syncPaths(){
@@ -100,6 +102,8 @@ async function refreshModels(test=false){
  try{const result=test?await testAIConnection(apiKey.value):{models:await listAIModels(apiKey.value)};models.value=result.models;if(!models.value.includes(model.value))model.value=models.value.includes(DEFAULT_AI_MODEL)?DEFAULT_AI_MODEL:models.value[0]||DEFAULT_AI_MODEL;connected.value=true;status.value=`已连接 DeepSeek，可用模型 ${'count' in result?result.count:result.models.length} 个`;ElMessage.success(test?'DeepSeek 连接成功':'模型列表已刷新')}catch(e:any){fail(e,'model')}
 }
 async function startRecognition(){
+ if(loading.value||props.busy)return
+ if(failedSelection.value.length)return retryRecognition(failedSelection.value)
  if(!apiKey.value.trim())return fail('请输入 DeepSeek API Key','model')
  const targets=activeFilters.value
  if(missingFilter.value)return fail('请为所选资料添加对应的合同或发票筛选条件','ai')
@@ -116,23 +120,52 @@ async function startRecognition(){
  }catch(e:any){if(controller.signal.aborted)status.value='已停止当前识别';else fail(e,'ai')}finally{controller=undefined;loading.value=false}
 }
 function updateReview(record:Recognition){records.value=records.value.map(r=>r.document.path===record.document.path?record:r)}
-async function retryRecognition(record:Recognition){
- if(loading.value||props.busy||!records.value.some(r=>r.document.path===record.document.path))return
- const targets=activeFilters.value
- if(!apiKey.value.trim()){localError.value='请输入 DeepSeek API Key 后重新识别';return}
- if(!hasTargetForKind(targets,record.kind)){localError.value='请添加对应的合同或发票筛选条件后重新识别';return}
- if(record.document.size>100*1024*1024){fail('文件“'+record.document.name+'”超过 100 MiB，请压缩或拆分后重新扫描。','ai');return}
- retryingPath.value=record.document.path;controller=new AbortController();loading.value=true;localError.value=''
+async function retryRecognition(input:Recognition|Recognition[]){
+ if(loading.value||props.busy||settingsLoading.value)return
+ const requested=Array.isArray(input)?input:[input]
+ const queue=selectedFailures(records.value,requested.map(r=>r.document.path))
+ if(!queue.length)return
+ const targets=activeFilters.value,settings={apiKey:apiKey.value,model:model.value}
+ if(!settings.apiKey.trim())return fail('请输入 DeepSeek API Key 后重新识别','model')
+ if(!settings.model.trim())return fail('请选择 AI 模型后重新识别','model')
+ if(queue.some(r=>!hasTargetForKind(targets,r.kind)))return fail('请添加所选失败文件对应的合同或发票筛选条件后重新识别','ai')
+ const batch=new AbortController()
+ controller=batch;loading.value=true;localError.value=''
+ let finished=0,failed=0
  try{
-  const [next]=await recognizeDocuments([record.document],{apiKey:apiKey.value,model:model.value},props.config,targets,text=>{status.value=text},fetch,controller.signal)
-  if(!next)throw Error('单文件识别未返回结果')
-  records.value=records.value.map(r=>r.document.path===record.document.path?next:r)
-  const selected=new Set(acceptedPaths.value);selected.delete(record.document.path)
-  if(next.status==='ready'){if(next.kind==='contract')for(const other of records.value)if(other.kind==='contract'&&other.document.projectPath===next.document.projectPath)selected.delete(other.document.path);selected.add(next.document.path)}
-  acceptedPaths.value=[...selected]
-  status.value=next.status==='error'?`单文件重新识别仍失败：${next.reason}`:`已重新识别 ${record.document.name}，状态：${next.status==='ready'?'可导入':next.status==='review'?'待复核':next.status==='no-match'?'未命中':'混合型号'}`
-  if(next.status==='error')ElMessage.warning('该文件重新识别仍失败，可查看详情后再次重试');else ElMessage.success(status.value)
- }catch(e:any){if(controller.signal.aborted)status.value='已停止单文件识别';else fail(e,'ai')}finally{controller=undefined;retryingPath.value='';loading.value=false}
+  for(const record of queue){
+   batch.signal.throwIfAborted()
+   const path=record.document.path,prefix='正在重试 '+(finished+1)+' / '+queue.length+'：'
+   retryingPath.value=path
+   status.value=prefix+record.document.name
+   let next:Recognition
+   try{
+    // Refresh this file only. Do not rescan the project or clear other results.
+    const original=props.root?await file(props.root,path):record.document.file
+    batch.signal.throwIfAborted()
+    if(original.size>100*1024*1024)throw Error('文件超过 100 MiB，请压缩或拆分后再试。')
+    const document={...record.document,file:original,size:original.size}
+    const [result]=await recognizeDocuments([document],settings,props.config,targets,text=>{status.value=prefix+text.replace(/^AI 识别 1 \/ 1：/,'')},fetch,batch.signal)
+    if(!result)throw Error('单文件识别未返回结果')
+    next=result
+   }catch(error){
+    batch.signal.throwIfAborted()
+    next={...record,status:'error',reason:guidedMessage(error,'ai')}
+   }
+   batch.signal.throwIfAborted()
+   const result=applySingleRetry(records.value,acceptedPaths.value,path,next)
+   records.value=result.records
+   acceptedPaths.value=result.selectedPaths
+   if(next.status==='error')failed++
+   else retrySelection.value=retrySelection.value.filter(p=>p!==path)
+   finished++
+  }
+  status.value='重新识别完成：已处理 '+finished+' 份，仍失败 '+failed+' 份。请在识别预览中核对结果。'
+  if(failed)ElMessage.warning(status.value);else ElMessage.success(status.value)
+ }catch(error){
+  if(batch.signal.aborted)status.value='已停止重试，保留已处理的 '+finished+' 份结果，未完成的文件可继续重试。'
+  else fail(error,'ai')
+ }finally{controller=undefined;retryingPath.value='';loading.value=false}
 }
 function cancel(){controller?.abort(new DOMException('用户停止识别','AbortError'))}
 async function importResults(){
@@ -197,8 +230,17 @@ async function importResults(){
    <small id="ai-auto-rename-help">自动编号默认开启，导入前会列出名称变化供确认。示例：{{duplicateNameExample}}。设置保存在当前资料库。</small>
   </div>
   <div class="ai-disclosure"><p>勾选的 PDF 或图片将发送至 DeepSeek OCR 与模型接口，并产生 API 用量。PDF 整份 OCR 截断时会逐页重试，增加 API 用量。取消识别后，已提交的云端 OCR 任务仍可能完成并计入用量。</p><p>合同与发票分别按各自列表筛选，同一列表命中任意一条即可。原始名称和规格均保留。合同缺失字段可在详情中补充，混合发票需人工复核后导入命中明细。</p></div>
-  <div class="ai-run"><div class="ai-run-buttons"><button class="primary" @click="startRecognition" :disabled="!selectedDocs.length||!apiKey.trim()||missingFilter||settingsLoading||loading||!!busy"><ScanLine/>开始 AI 扫描</button><button v-if="loading&&controller" @click="cancel"><X/>停止等待</button></div><span v-if="loading" class="ai-run-status" role="status"><LoaderCircle class="spin"/>{{status||'处理中'}}</span><span v-else class="ai-run-hint">{{missingFilter?'请为所选资料添加对应的筛选条件':selectedDocs.length?'已选 '+selectedDocs.length+' 个文件用于 AI 识别':'请先在上方勾选合同或发票'}}</span></div>
-  <RecognitionList v-if="records.length" :config="config" :records="records" :targets="activeFilters" :selected-paths="acceptedPaths" :disabled="loading||!!busy" :retrying-path="retryingPath" @update:selected-paths="acceptedPaths=$event" @import="importResults" @review="updateReview" @retry="retryRecognition"/>
+  <div class="ai-run">
+   <div class="ai-run-buttons">
+    <button v-if="failedSelection.length" class="primary" @click="retryRecognition(failedSelection)" :disabled="loading||!!busy||settingsLoading"><RefreshCw/>重新 AI 识别（{{failedSelection.length}} 份）</button>
+    <button v-else class="primary" @click="startRecognition" :disabled="!selectedDocs.length||!apiKey.trim()||missingFilter||settingsLoading||loading||!!busy"><ScanLine/>开始 AI 扫描</button>
+    <button v-if="loading&&controller" @click="cancel"><X/>停止等待</button>
+   </div>
+   <span v-if="loading" class="ai-run-status" role="status"><LoaderCircle class="spin"/>{{status||'处理中'}}</span>
+   <span v-else-if="failedSelection.length" class="ai-run-hint">仅重试勾选的失败文件，其他识别和复核结果保留。</span>
+   <span v-else class="ai-run-hint">{{missingFilter?'请为所选资料添加对应的筛选条件':selectedDocs.length?'已选 '+selectedDocs.length+' 个文件用于 AI 识别':'请先在上方勾选合同或发票'}}</span>
+  </div>
+  <RecognitionList v-if="records.length" v-model:retry-selection="retrySelection" :config="config" :records="records" :targets="activeFilters" :selected-paths="acceptedPaths" :disabled="loading||!!busy" :retrying-path="retryingPath" @update:selected-paths="acceptedPaths=$event" @import="importResults" @review="updateReview" @retry="retryRecognition"/>
  </section>
 </template>
 
