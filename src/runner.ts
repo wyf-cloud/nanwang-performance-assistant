@@ -1,3 +1,4 @@
+import {requireRecognitionTiming} from './recognition-timing'
 import {guidedMessage} from './error-guide'
 import {DraftPauseError,type ProgressSink} from './draft-progress'
 import {PAGE_TRANSITION_POLL_MS,PAGE_TRANSITION_STABLE_SAMPLES,PAGE_TRANSITION_TIMEOUT_MS,waitForStablePage,readNavigationPage} from './page-transition'
@@ -107,7 +108,7 @@ async function lastLibrary(){
 async function checkSettings(id:string,c:Config){
  if(!id||configKey(await db.read('config:'+id)||defaults())!==configKey(c))throw Error('资料库规则已变化，请重新打开资料库并预检')
 }
-const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,...(out.platform?[out.platform]:[]),out.attachments.map(f=>[f.path,f.hash])]))
+const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,...(out.contractOnly?['contract-only']:out.platform?[out.platform]:[]),out.attachments.map(f=>[f.path,f.hash])]))
 function legacyGuardKey(b:Binding,j:Job,v?:Invoice){
  // Keep duplicate protection even after a library switch or renumbering.
  return 'guard:'+digest(JSON.stringify([b.s.id,b.s.code,j.category,j.name,v?.code,v?.number]))
@@ -184,7 +185,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
     await onProgress?.({phase:'prepare',detail:'正在复检资料库配置、文件指纹与申报页。'})
     port.guard();await checkSettings(library,c);await recheck(root,c,out);port.guard()
     const live=await connect(b.pageId);if(live.s.id!==b.s.id||live.pageId!==b.pageId)throw Error('当前申请已改变，重新连接后再试')
-    if(out.platform&&!live.s.platformRecognition)throw Error('请安装 1.15.0 或更高版本的连接器，再重新连接申报页使用南网识别。')
+    if(out.platform)requireRecognitionTiming(live.s)
     const allJobs=assertDraftQueue(out,b.s.category,jobs);await execute(port,jobs,verifyOnly,allJobs)
    }catch(e){failure=e}
    if(rows.length){

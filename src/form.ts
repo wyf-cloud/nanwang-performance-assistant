@@ -1,5 +1,6 @@
 import {contractKey,identityFields,type ContractLocator} from './contract-identity'
 import {noteLengthError} from './note-limit'
+import {MAX_RECOGNITION_CLICKS,RECOGNITION_WAIT_MS} from './recognition-timing'
 import {assertPlatformList,matchExactPlatformChoice,platformChoiceKey,platformChoiceText} from './platform-choice'
 import type {ReadResult} from './choices'
 // Isolated-world adapter. Only rendered form controls and the site's own draft actions.
@@ -1039,7 +1040,7 @@ async function waitForCommandReady(expectedId:string,expectedPage:Info['page']):
  const detail=last?.readiness?.loadingMarkers?.length?`，仍有加载标志 ${last.readiness.loadingMarkers.join('、')}`:''
  throw Error(`当前页面尚未具备下一步操作条件，已等待${Math.ceil(COMMAND_READY_TIMEOUT_MS/1000)}秒${detail}，请稍后重试`)
 }
-type RecognitionSession={win:ParentNode,href:string,token:string,needsCode:boolean,numberLengths:number[],codeLengths:number[],retryModel:boolean}
+type RecognitionSession={win:ParentNode,href:string,token:string,needsCode:boolean,numberLengths:number[],codeLengths:number[],clicks:number,missingModel?:boolean}
 let recognition:RecognitionSession|undefined
 function currentRecognition(token:string){
  const session=recognition
@@ -1065,29 +1066,33 @@ function recognizedTicket(session:RecognitionSession){
 }
 async function recognizeOnce(token:string,lengths:number[]){
  const session=currentRecognition(token),{win}=session
- const before=feedbackSnapshot(),timeout=Error('识别超时')
- if(!buttons(win,'识别填充').length&&!all(win,'button,.el-button,[role=button]').some(el=>/识别中|识别填充/.test(txt(el))))throw Error('新增发票窗口中未找到“识别填充”，请检查发票类型和附件是否上传成功。')
- let loading=false,failed=false,clicked=false
- const started=Date.now()
+ if(session.missingModel)throw Error('发票物资明细缺少规格型号，请退出当前发票并人工补录。')
+ if(session.clicks>=MAX_RECOGNITION_CLICKS)throw Error('本张发票已达到识别次数上限，请核对发票原件。')
+ const timeout=Error('识别超时')
+ const readyTicket=()=>all(win,pageLoadingSelector).length?undefined:recognizedTicket(session)
  try{
-  const ticket=await wait(()=>{
+  // The site may finish between the timeout and the next RPC. Never overwrite a late result.
+  const next=await wait(()=>{
    currentRecognition(token)
-   if(!clicked){
-    const button=buttons(win,'识别填充')
-    if(!button.length)return
-    one(button,'识别填充').click()
-    clicked=true
-   }
-   const fresh=[...feedbackSnapshot()].filter(([el,text])=>before.get(el)!==text).map(([,text])=>text)
-   if(fresh.some(t=>/识别失败|无法识别|未识别到|识别异常/.test(t)))failed=true
-   if(all(win,pageLoadingSelector).length||!buttons(win,'识别填充').length){loading=true;return}
-   const ticket=recognizedTicket(session)
-   if(!ticket||failed)return
-   // On a model error the header is already populated. Give the platform
-   // time to refresh the line items instead of immediately resubmitting it.
-   if(session.retryModel&&!loading&&!fresh.some(t=>/识别成功|填充成功/.test(t))&&Date.now()-started<10000)return
-   return ticket
-  },'等待南网识别填充',10000,200,()=>timeout)
+   const late=session.clicks>0&&readyTicket()
+   if(late)return {ticket:late}
+   const matches=buttons(win,'识别填充')
+   if(matches.length)return {button:one(matches,'识别填充')}
+   if(!all(win,'button,.el-button,[role=button]').some(el=>/识别中|识别填充/.test(txt(el))))throw Error('新增发票窗口中未找到“识别填充”，请检查发票类型和附件是否上传成功。')
+  },'等待识别填充按钮可用',RECOGNITION_WAIT_MS,200)
+  let ticket=next.ticket
+  if(!ticket){
+   const before=feedbackSnapshot()
+   session.clicks++
+   next.button!.click()
+   // Only a full 10 s without filled fields requests another click. No extra sleep.
+   ticket=await wait(()=>{
+    currentRecognition(token)
+    const failed=[...feedbackSnapshot()].some(([el,text])=>before.get(el)!==text&&/识别失败|无法识别|未识别到|识别异常/.test(text))
+    if(failed||!buttons(win,'识别填充').length)return
+    return readyTicket()
+   },'等待南网识别填充',RECOGNITION_WAIT_MS,200,()=>timeout)
+  }
   if(invoiceRow(ticket.number,ticket.code,lengths)){
    await closeInvoice(win,'取消');recognition=undefined
    return {status:'existing',...ticket}
@@ -1108,7 +1113,7 @@ async function confirmRecognized(d:any){
   return 'saved'
  }catch(error){
   if(error instanceof Error&&/^发票保存未完成：发票物资明细[-—－]?规格型号不能为空/.test(error.message.replace(/\s/g,''))){
-   currentRecognition(d.token).retryModel=true
+   currentRecognition(d.token).missingModel=true
    return 'missing-model'
   }
   throw error
@@ -1119,7 +1124,7 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
   const win=await dialog('发票类型')
   return {version:(window as any).__nwDraftVersion,fields:pairedFields.map(name=>fieldFailure(win,name,'inspect',pairedControls(win,name),Error()).fieldDiagnostic)}
  }
- if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return {...state,platformRecognition:true}}
+ if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return {...state,platformRecognition:true,recognitionFirstWaitMs:RECOGNITION_WAIT_MS}}
  // Every business command gets its own readiness gate. This covers the short interval
  // between a stable navigation sample and the following command.
  const expectedPage:Info['page']=(op==='lookup'||op==='open')?'list':'edit'
@@ -1142,7 +1147,7 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
   await values(win,{'发票类型':type},false,d.choices?.invoice)
   if(pairedControls(win,'发票号码').some(input=>(input as HTMLInputElement).value?.trim()))throw Error('新窗口已有票号，请先核对现有记录。')
   await attachments(win,d.files)
-  recognition={win,href:commandHref,token:crypto.randomUUID(),needsCode:d.needsCode,numberLengths:d.numberLengths,codeLengths:d.codeLengths,retryModel:false}
+  recognition={win,href:commandHref,token:crypto.randomUUID(),needsCode:d.needsCode,numberLengths:d.numberLengths,codeLengths:d.codeLengths,clicks:0}
   return recognition.token
  }
  case 'recognizeInvoice':return recognizeOnce(d.token,d.choices?.lengths)

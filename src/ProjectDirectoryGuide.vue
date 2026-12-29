@@ -3,7 +3,7 @@ import {computed} from 'vue'
 import {FolderTree,ChevronRight,MousePointer2,RefreshCw,CheckCheck,ArrowRight} from 'lucide-vue-next'
 import {demo,title,projectDataDir,projectDirs,invoiceDirs,invoiceFolder} from './model'
 import GuideSymbol from './GuideSymbol.vue'
-const props=defineProps<{rootName?:string,platform?:boolean}>()
+const props=defineProps<{rootName?:string,platform?:boolean,contractOnly?:boolean}>()
 const tree=computed(()=>[
  {kind:'root',text:(props.rootName||'南网2027年度业绩资料库')+'/'},
  {kind:'sample',text:'├─ '+demo+'/'},
@@ -13,7 +13,8 @@ const tree=computed(()=>[
  {kind:'sample',text:'│  └─ XXX项目2/'},
  {kind:'project',text:'├─ 01_项目数据/   ← 所有实际项目放这里'},
  {kind:'project',text:'│  ├─ 实际项目甲/ ← 复制样例项目后重命名'},
- {kind:'project',text:'│  │  ├─ 01_合同附件/合同A.pdf、合同B.pdf'},
+ {kind:'project',text:props.contractOnly?'│  │  └─ 01_合同附件/合同A.pdf、合同B.pdf':'│  │  ├─ 01_合同附件/合同A.pdf、合同B.pdf'},
+ ...(props.contractOnly?[]:[
  {kind:'project',text:'│  │  └─ 02_发票附件/'},
  {kind:'project',text:'│  │     ├─ 发票_01/'},
  {kind:'project',text:'│  │     │  ├─ 01_发票附件/发票1.pdf'},
@@ -23,6 +24,7 @@ const tree=computed(()=>[
  {kind:'project',text:'│  │        ├─ 01_发票附件/发票2.pdf'},
  {kind:'project',text:'│  │        ├─ 02_发票查验截图/发票2.png'},
  {kind:'project',text:'│  │        └─ 03_销售方名称变更证明/'},
+ ]),
  {kind:'project',text:'│  └─ 实际项目乙/ ← 使用同样的目录结构'},
  {kind:'root',text:'├─ '+title+'    ← 所有项目共用'},
  {kind:'root',text:'├─ 资料填写说明.txt'},
@@ -33,7 +35,7 @@ const tree=computed(()=>[
 </script>
 <template>
  <section class="directory-guide block" aria-labelledby="directory-guide-title">
-  <div class="directory-guide-heading"><FolderTree/><div><h2 id="directory-guide-title">实际项目文件夹怎么建</h2><p>先新建或打开资料库。前四步在电脑的文件资源管理器中操作，第五步回到本页同步。</p></div></div>
+  <div class="directory-guide-heading"><FolderTree/><div><h2 id="directory-guide-title">实际项目文件夹怎么建</h2><p v-if="contractOnly">将合同原件放入项目的合同附件目录，再填写总表并预检。</p><p v-else>先新建或打开资料库。前四步在电脑的文件资源管理器中操作，第五步回到本页同步。</p></div></div>
   <div class="directory-guide-layout">
    <div class="directory-reference">
    <figure class="directory-map">
@@ -44,7 +46,7 @@ const tree=computed(()=>[
    <div class="directory-notes">
     <b><CheckCheck/>建好后，检查这三点</b>
     <p><strong>正式资料放在实际项目文件夹中</strong>。每新增一个项目，重复第一、二步。样例目录和 .txt 说明文件会被跳过。</p>
-    <p><strong>附件用 PDF、JPG、JPEG 或 PNG 格式</strong>。<template v-if="platform">南网识别按目录配对。每份合同请使用独立项目，避免发票归属混淆。</template><template v-else>系统按项目和购买方匹配合同。若有多份合同匹配，请核对发票归属。</template></p>
+    <p><strong>附件用 PDF、JPG、JPEG 或 PNG 格式</strong>。<template v-if="contractOnly">只需准备合同附件，无需建立发票目录。</template><template v-else-if="platform">南网识别按目录配对。每份合同请使用独立项目，避免发票归属混淆。</template><template v-else>系统按项目和购买方匹配合同。若有多份合同匹配，请核对发票归属。</template></p>
     <p><strong>所有项目共用根目录的正式总表</strong>。样例表仅供参考，根目录的 02—04 由程序保存结果、日志和总表备份。</p>
    </div>
    </div>
@@ -78,7 +80,7 @@ const tree=computed(()=>[
       <span class="item"><GuideSymbol kind="pdf"/>合同B.pdf</span>
      </figure>
     </li>
-    <li>
+    <li v-if="!contractOnly">
      <h3><span>第四步</span>一张发票一个文件夹</h3>
      <p>打开项目中的 <strong>{{projectDirs[1]}}</strong>。第一张票用 <strong>{{invoiceFolder(1)}}</strong>，第二张用 <strong>{{invoiceFolder(2)}}</strong>。按下图分放原件、查验截图和更名证明。若文件夹不够，从样例再复制一个空的发票文件夹，按顺序编号。</p>
      <figure class="diagram invoice-tree" aria-label="发票第一组的三个子目录及文件示例">
@@ -91,7 +93,11 @@ const tree=computed(()=>[
       </div>
      </figure>
     </li>
-    <li v-if="platform">
+    <li v-if="contractOnly">
+     <h3><span>第四步</span>核对合同路径，开始整表预检</h3>
+     <p>在总表“合同信息”的销售合同附件列填写原件相对路径。保存并关闭总表后，点击“开始整表预检”。</p>
+    </li>
+    <li v-else-if="platform">
      <h3><span>第五步</span>核对合同路径，开始整表预检</h3>
      <p>确认总表“合同信息”的销售合同附件路径与项目一致，保存并关闭总表。发票按目录读取，发票信息和物资明细留空即可。回到工作台点击“开始整表预检”。</p>
     </li>

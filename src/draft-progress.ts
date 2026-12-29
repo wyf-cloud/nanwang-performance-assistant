@@ -79,13 +79,14 @@ export function progressMessage(p:DraftProgress){
 }
 export function progressSteps(p:DraftProgress){
  const j=p.jobs.find(j=>j.id===p.currentJobId)
+ const hasInvoices=p.jobs.some(job=>job.invoices.length>0)
  const invoiceActive=['lookup-invoice','fill-invoice','save-invoice','verify-invoice'].includes(p.phase)
  const rows=[
   {label:'检查录入准备条件',done:!!j,active:p.phase==='prepare'},
   {label:'查找并打开合同',done:!!j?.lookupDone&&p.phase!=='open-contract',active:['lookup-contract','open-contract'].includes(p.phase)},
   {label:p.mode==='仅核对'?'核对合同信息及附件':'填写或核对合同信息及附件',done:!!j?.contractVerified,active:['fill-contract','save-contract','verify-contract'].includes(p.phase)},
-  {label:p.mode==='仅核对'?'逐张核对发票':'逐张录入或核对发票',done:!!j?.contractVerified&&!!j?.invoices.every(v=>v.status==='completed'),active:invoiceActive},
-  {label:p.mode==='仅核对'?'返回合同列表':'保存草稿并返回列表',done:j?.status==='completed',active:['save-draft','return-list'].includes(p.phase)},
+  ...(hasInvoices?[{label:p.mode==='仅核对'?'逐张核对发票':'逐张录入或核对发票',done:!!j?.contractVerified&&!!j?.invoices.every(v=>v.status==='completed'),active:invoiceActive}]:[]),
+  {label:!hasInvoices||p.mode==='仅核对'?'返回合同列表':'保存草稿并返回列表',done:j?.status==='completed',active:['save-draft','return-list'].includes(p.phase)},
   {label:'完成队列并导出报告',done:p.status==='completed',active:['export-report','completed'].includes(p.phase)}
  ]
  return rows.map(r=>({...r,state:r.done?'done':r.active?(p.status==='running'?'active':p.status==='pausing'?'active':'paused'):'pending'}))

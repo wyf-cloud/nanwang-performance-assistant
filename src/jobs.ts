@@ -1,5 +1,6 @@
 import {DraftPauseError,draftFailure,type ProgressPhase,type ProgressSink} from './draft-progress'
 import {contractLocator} from './contract-identity'
+import {MAX_RECOGNITION_CLICKS,MAX_RECOGNITION_RETRIES,RECOGNITION_WAIT_MS} from './recognition-timing'
 import {linkError,resolveDraftLinks} from './draft-links'
 import type {Result} from './model'
 import {Decimal} from 'decimal.js'
@@ -59,7 +60,7 @@ export function assertDraftQueue(out:Result,destination:string,selected:Job[]){
  }
  return batch
 }
-export type Info={platformRecognition?:boolean,page:'list'|'edit',category:string,id:string,code:string,editable:boolean,ready?:boolean,readiness?:{documentReady:boolean,titleReady:boolean,actionCount:number,missingFields:string[],ambiguousFields:string[],loadingMarkers:string[],loadingText:boolean}}
+export type Info={platformRecognition?:boolean,recognitionFirstWaitMs?:number,page:'list'|'edit',category:string,id:string,code:string,editable:boolean,ready?:boolean,readiness?:{documentReady:boolean,titleReady:boolean,actionCount:number,missingFields:string[],ambiguousFields:string[],loadingMarkers:string[],loadingText:boolean}}
 export type EventRow={library?:string,time:string,key:string,contract:string,item:string,state:string,detail:string,jobId?:string,runId?:string}
 type Ticket={number:string,code:string}
 export interface Port{
@@ -90,17 +91,27 @@ async function enterRecognized(port:Port,job:Job,v:Invoice,verifyOnly:boolean,pr
  await progress('fill-invoice',{detail:'选择发票类型并上传原件和查验结果截图。'})
  await record('准备平台识别',invoiceType)
  const token=await port.call('beginRecognition',{invoiceType,files:await port.files(v.files)})
- let last:Ticket|undefined=prior
- for(let attempt=0;attempt<=3;attempt++){
+ const skip=async(reason:string)=>{
   port.guard()
-  const step=attempt?'重试 '+attempt+'/3':'首次识别'
-  await progress('fill-invoice',{detail:'南网识别填充 · '+step+'，等待发票信息（最多 10 秒）。'})
+  if(await port.call('cancelRecognition',{token})!==true)throw Error('未确认新增发票窗口已关闭，请核对后再继续。')
+  await record('识别失败已跳过','已退出本张发票。'+reason)
+  return 'skipped' as const
+ }
+ for(let attempt=0;attempt<MAX_RECOGNITION_CLICKS;attempt++){
+  port.guard()
+  const step=attempt?'重试 '+attempt+'/'+MAX_RECOGNITION_RETRIES:'首次识别'
+  const seconds=RECOGNITION_WAIT_MS/1000
+  await progress('fill-invoice',{detail:'南网识别填充 · '+step+'，点击后最多等待 '+seconds+' 秒。'})
   const result=await port.call('recognizeInvoice',{token})
-  let reason='10 秒内未识别填充完整的发票信息，请核对发票类型、原件清晰度和查验截图。'
+  if(result.status==='timeout'){
+   const reason=seconds+' 秒内未识别填充完整的发票信息，请核对发票类型、原件清晰度和查验截图。'
+   await record('识别填充未通过',step+' · '+reason)
+   if(attempt===MAX_RECOGNITION_RETRIES)return skip('已识别 '+MAX_RECOGNITION_CLICKS+' 次（含 '+MAX_RECOGNITION_RETRIES+' 次重试）。'+reason)
+   continue
+  }
   if(result.status==='ready'||result.status==='existing'){
    const ticket={number:result.number,code:result.code}
-   if(!ticket.number||last&&(last.number!==ticket.number||last.code!==ticket.code))throw Error('识别出的票号发生变化，请核对发票原件和平台识别结果。')
-   last=ticket
+   if(!ticket.number||prior&&(prior.number!==ticket.number||prior.code!==ticket.code))throw Error('识别出的票号发生变化，请核对发票原件和平台识别结果。')
    if(result.status==='existing')return verify(ticket)
    await progress('save-invoice')
    port.guard()
@@ -112,15 +123,11 @@ async function enterRecognized(port:Port,job:Job,v:Invoice,verifyOnly:boolean,pr
     return 'saved'
    }
    if(status!=='missing-model')throw Error('平台未确认发票保存结果，请先检查发票列表。')
-   reason='票号 '+ticket.number+' · 发票物资明细-规格型号不能为空，请核对原票并在南网补充规格型号。'
-  }else if(result.status!=='timeout')throw Error('未收到明确的识别结果，请核对当前发票窗口。')
-  await record('识别填充未通过',step+' · '+reason)
-  if(attempt===3){
-   port.guard()
-   if(await port.call('cancelRecognition',{token})!==true)throw Error('未确认新增发票窗口已关闭，请核对后再继续。')
-   await record('识别失败已跳过','已重试 3 次，已退出本张发票。'+reason)
-   return 'skipped'
+   const reason='票号 '+ticket.number+' · 发票物资明细-规格型号不能为空。请核对原票并在南网补充规格型号。'
+   await record('识别填充未通过',step+' · '+reason)
+   return skip('规格型号为空，不再重试。'+reason)
   }
+  throw Error('未收到明确的识别结果，请核对当前发票窗口。')
  }
  throw Error('识别次数异常，请核对录入记录。')
 }

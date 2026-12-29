@@ -166,7 +166,7 @@ export function verifyHeader(w:Excel.Workbook,config:Config,out:Result,reportPro
   })
   if(d.getRow(1).actualCellCount>expected.headers.length)addError(out,'总表存在过期字典列','按当前规则迁移总表','E7012',dict)
  }
- fs.forEach((ff,i)=>{if(out.platform&&i>0)return;const sh=w.getWorksheet(tabs[i]);if(!sh)return
+ fs.forEach((ff,i)=>{if((out.contractOnly||out.platform)&&i>0)return;const sh=w.getWorksheet(tabs[i]);if(!sh)return
   if(reportProblems&&marker===`NW:${version}:DATA`)verifyLists(sh,ff,i,expected,out,true)
   if(reportProblems&&sh.state!=='visible')addError(out,'业务表已隐藏','取消隐藏并核对所有数据','E1011',sh.name)
   if(reportProblems&&sh.model.merges?.length)addError(out,'存在合并单元格','取消合并并逐行补齐数据','E1002',sh.name,sh.model.merges[0])
@@ -185,7 +185,7 @@ function numericTextCell(value:string,numFmt:string|undefined){
 export function readRows(w:Excel.Workbook,config:Config,out:Result,options:{typeOnly?:boolean}={}){
  const typeOnly=options.typeOnly===true,fs=verifyHeader(w,config,out,!typeOnly)
  fs.forEach((ff,i)=>{
-  if(out.platform&&i>0)return
+  if((out.contractOnly||out.platform)&&i>0)return
   const s=w.getWorksheet(tabs[i]);if(!s)return
   s.eachRow((r,n)=>{
    if(n===1)return
@@ -230,7 +230,7 @@ export function issueValues(x:Issue,redact=false){
 }
 export const columns=['级别','代码','工作表','行','列','单元格','字段','合同ID','合同名称','业绩ID','发票ID','明细ID','品类','原值','实际类型','预期','问题','修改建议','发票号码','关联路径']
 export function totals(o:Result){return ['ERROR','REVIEW','WARNING'].map(l=>o.issues.filter(x=>x.level===l).length)}
-export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式',o.platform?'南网平台识别 · 仅检查合同及附件，跳过两张发票表':'整份总表 · 数据类型、重复、字典及合同、发票、明细和附件关联'],...(o.platform?[[tabs[0],o.rows[0].length],['发票类型',[...new Set(o.preparedJobs?.flatMap(j=>j.invoices.map(v=>v.fields['发票类型']))||[o.platform.invoiceType])].join('、')],['待识别发票',o.preparedJobs?.reduce((n,j)=>n+j.invoices.length,0)??'清单未生成']]:tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length])),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
+export function summary(o:Result){const [a,b,d]=totals(o);return [['校验时间',o.time],['任务编号',o.id],['文件名称',o.book],['模板 / 规则版本',version+' / '+ruleVersion],['校验模式',o.contractOnly?'只录入合同信息 · 仅检查合同信息和合同附件，不检查发票工作表及附件':o.platform?'南网平台识别 · 仅检查合同及附件，跳过两张发票表':'整份总表 · 数据类型、重复、字典及合同、发票、明细和附件关联'],...(o.contractOnly?[[tabs[0],o.rows[0].length]]:o.platform?[[tabs[0],o.rows[0].length],['发票类型',[...new Set(o.preparedJobs?.flatMap(j=>j.invoices.map(v=>v.fields['发票类型']))||[o.platform.invoiceType])].join('、')],['待识别发票',o.preparedJobs?.reduce((n,j)=>n+j.invoices.length,0)??'清单未生成']]:tabs.map((n,i)=>[n,o.rows[[0,2,3][i]].length])),['附件数',o.attachments.length],['错误',a],['待核实',b],['警告',d],['校验结果',o.pass?'本地通过，仍需平台核对':'未通过，整表禁止录入']]}
 export function log(o:Result){return '\uFEFF南网业绩助手  /  数据校验日志\r\n'+summary(o).map(a=>a.join('：')).join('\r\n')+'\r\n'+o.issues.map(x=>'\r\n'+issueValues(x,true).map((v,i)=>v==null||v===''?'':columns[i]+'：'+String(v).replace(/[\r\n\t]/g,' ')).filter(Boolean).join('\r\n')).join('\r\n')+'\r\n'}
 export function report(o:Result){const w=new Excel.Workbook(),s=grid(w,'检查结果汇总',['检查项目','结果']);s.getColumn(1).width=25;s.getColumn(2).width=64;summary(o).forEach(a=>{const r=s.addRow(a);label(r.getCell(1),pale,navy)})
  const sheets=['字段错误明细','业务逻辑错误','附件检查结果','待核实及警告'].map(n=>{const sh=grid(w,n,columns);[9,13,14,16,17,18].forEach(i=>sh.getColumn(i).width=i>15?50:30);sh.getColumn(19).width=26;sh.getColumn(20).width=75;return sh})

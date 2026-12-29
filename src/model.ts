@@ -120,7 +120,7 @@ export type Row={s:number,r:number,d:Data,types:Data,needsProof?:boolean}
 export type Issue={level:'ERROR'|'REVIEW'|'WARNING',code:string,sheet:string,cell:string,r:number,col:number,field:string,raw:string,actual:string,expected:string,why:string,fix:string,context:Data}
 export type Attachment={path:string,size:number,hash:string}
 export type PlatformInput={invoiceType:string,typesByPath?:Record<string,string>}
-export type Result={platform?:PlatformInput,id:string,time:string,hash:string,config:string,pass:boolean,rows:Row[][],attachments:Attachment[],issues:Issue[],book:string,preparedJobs?:Job[]}
+export type Result={contractOnly?:true,platform?:PlatformInput,id:string,time:string,hash:string,config:string,pass:boolean,rows:Row[][],attachments:Attachment[],issues:Issue[],book:string,preparedJobs?:Job[]}
 export const blank=(book=title):Result=>({id:'CHECK-'+stamp(),time:now(),pass:false,hash:'',config:'',rows:[[],[],[],[],[]],attachments:[],issues:[],book})
 export function mask(k:string,v:string){return ['phone','person','check','number','code'].includes(k)&&v?'***'+(['phone','number','code'].includes(k)&&v.length>5?v.slice(-4):''):v.replace(/\d{11,}/g,x=>'***'+x.slice(-4))}
 export function addError(out:Result,why:string,fix:string,code='E1000',sheet='工作簿',cell='',level:Issue['level']='ERROR'){

@@ -10,15 +10,15 @@ const clean=(s:string)=>s.replaceAll('\\','/').split('/').filter(Boolean).join('
 const isContractFolder=(s:string)=>/^HT[0-9]{4,16}$/i.test(s)
 async function at(root:Root,path:string){for(const part of path.split('/').filter(Boolean))root=await root.getDirectoryHandle(part);return root}
 async function categoryNames(root:Root){const names:string[]=[];for await(const [name,item] of root.entries())if(item.kind==='directory')names.push(name);return names}
-async function hasRootAttachments(root:Root){
- for(const category of projectDirs){try{const folder=await root.getDirectoryHandle(category);for await(const [name,item] of folder.entries())if(item.kind==='directory'||supported.has(name.split('.').at(-1)!.toLowerCase()))return true}catch(e:any){if(e.name!=='NotFoundError')throw e}}
+async function hasRootAttachments(root:Root,required:string[]){
+ for(const category of required){try{const folder=await root.getDirectoryHandle(category);for await(const [name,item] of folder.entries())if(item.kind==='directory'||supported.has(name.split('.').at(-1)!.toLowerCase()))return true}catch(e:any){if(e.name!=='NotFoundError')throw e}}
  return false
 }
-async function findProjects(root:Root,path:string,depth:number,out:{name:string;path:string}[],rootHandle:Root){
+async function findProjects(root:Root,path:string,depth:number,out:{name:string;path:string}[],rootHandle:Root,required:string[]){
  if(depth>8)return
- const folders=await categoryNames(root),complete=projectDirs.every(name=>folders.includes(name))
- if(complete&&(path||await hasRootAttachments(rootHandle)))out.push({name:path.split('/').filter(Boolean).at(-1)||rootHandle.name,path:clean(path)})
- for(const name of folders){if(ignored.has(name)||dirs.includes(name))continue;const child=await root.getDirectoryHandle(name);await findProjects(child,path?path+'/'+name:name,depth+1,out,rootHandle)}
+ const folders=await categoryNames(root),complete=required.every(name=>folders.includes(name))
+ if(complete&&(path||await hasRootAttachments(rootHandle,required)))out.push({name:path.split('/').filter(Boolean).at(-1)||rootHandle.name,path:clean(path)})
+ for(const name of folders){if(ignored.has(name)||dirs.includes(name))continue;const child=await root.getDirectoryHandle(name);await findProjects(child,path?path+'/'+name:name,depth+1,out,rootHandle,required)}
 }
 async function walkFiles(handle:Root,base:string,project:{name:string;path:string},contractFolder:string,directory:0|1|2|3,out:ProjectDocument[],unsupported:string[],depth=0){
  if(depth>5)return
@@ -35,15 +35,15 @@ async function walkFiles(handle:Root,base:string,project:{name:string;path:strin
   const f=await item.getFile();out.push({project:project.name,projectPath:project.path,contractFolder,directory,path,size:f.size,name,file:f})
  }
 }
-export async function scanProjects(root:Root):Promise<ProjectScan>{
+export async function scanProjects(root:Root,{contractOnly=false}:{contractOnly?:boolean}={}):Promise<ProjectScan>{
  const found:{name:string;path:string}[]=[]
- await findProjects(root,'',0,found,root)
+ await findProjects(root,'',0,found,root,contractOnly?[dirs[0]]:projectDirs)
  const unique=[...new Map(found.map(p=>[p.path.toLocaleLowerCase('zh-CN'),p])).values()]
  unique.sort((a,b)=>a.path.localeCompare(b.path,'zh-CN'))
  const files:ProjectDocument[]=[],unsupported:string[]=[],projects:ProjectSummary[]=[]
  for(const project of unique){
   const start=files.length
-  for(let i=0;i<dirs.length;i++){
+  for(let i=0;i<(contractOnly?1:dirs.length);i++){
    const categoryPath=(project.path?project.path+'/':'')+dirs[i]
    let folder:Root;try{folder=await at(root,categoryPath)}catch(e:any){if(e.name==='NotFoundError')continue;throw e}
    await walkFiles(folder,categoryPath,project,'',i as 0|1|2|3,files,unsupported)

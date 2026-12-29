@@ -84,20 +84,46 @@ function simulation(){
  }
  return {port,j,trace,logs,events,finish:()=>finishProgress(applyProgress(p,{report:'ready'}))}
 }
-it('超时和缺规格均首次加三次，每次都记录，只上传一次，安全退出再继续，部分成功不标完成',async()=>{
+it('超时共点击十次，缺规格仅点一次，每次都记录，只上传一次，安全退出再继续，部分成功不标完成',async()=>{
  const {port,j,trace,logs,finish}=simulation()
  await execute(port,[j])
  expect(trace.filter(op=>op==='beginRecognition')).toHaveLength(3)
- expect(trace.filter(op=>op==='recognizeInvoice')).toHaveLength(9)
- expect(trace.filter(op=>op==='confirmRecognized')).toHaveLength(5)
+ expect(trace.filter(op=>op==='recognizeInvoice')).toHaveLength(12)
+ expect(trace.filter(op=>op==='confirmRecognized')).toHaveLength(2)
+ const calls=trace.slice(trace.indexOf('beginRecognition'),trace.indexOf('save'))
+ expect(calls).toEqual([
+  'beginRecognition',...Array(10).fill('recognizeInvoice'),'cancelRecognition',
+  'beginRecognition','recognizeInvoice','confirmRecognized','cancelRecognition',
+  'beginRecognition','recognizeInvoice','confirmRecognized'
+ ])
  expect(trace.filter(op=>['beginRecognition','cancelRecognition','save','back'].includes(op))).toEqual(['beginRecognition','cancelRecognition','beginRecognition','cancelRecognition','beginRecognition','save','back'])
- expect(logs.filter(l=>l.includes('识别填充未通过'))).toHaveLength(8)
- expect(logs.some(l=>l.includes('1.pdf')&&l.includes('重试 3/3')&&l.includes('10 秒'))).toBe(true)
- expect(logs.some(l=>l.includes('2.png')&&l.includes('规格型号'))).toBe(true)
+ expect(logs.filter(l=>l.includes('识别填充未通过'))).toHaveLength(11)
+ expect(logs.some(l=>l.includes('1.pdf')&&l.includes('重试 9/9')&&l.includes('10 秒'))).toBe(true)
+ expect(logs.some(l=>l.includes('2.png')&&l.includes('规格型号')&&l.includes('不再重试'))).toBe(true)
+ expect(logs.some(l=>l.includes('2.png')&&l.includes('重试 1/9'))).toBe(false)
  expect(logs.filter(l=>l.includes('识别失败已跳过'))).toHaveLength(2)
  expect(logs.at(-1)).toContain('合同待补录')
  expect(finish().status).toBe('attention')
  expect(finish().jobs[0].invoices.map(v=>v.status)).toEqual(['attention','attention','completed'])
+})
+it('第十次识别成功仍确认；重试后缺规格也立即取消，下一张从首次识别开始',async()=>{
+ const {port,j,trace,logs,finish}=simulation()
+ const call=port.call
+ const attempts=[0,0,0]
+ let current=-1
+ port.call=async(op,data)=>{
+  if(op==='beginRecognition')current++
+  if(op!=='recognizeInvoice')return call(op,data)
+  attempts[current]++
+  if(attempts[current]<[10,2,1][current])return {status:'timeout'}
+  return {status:'ready',number:String(current+1).padStart(20,'0'),code:''}
+ }
+ await execute(port,[j])
+ expect(attempts).toEqual([10,2,1])
+ expect(trace.filter(op=>op==='cancelRecognition')).toHaveLength(1)
+ expect(logs.some(l=>l.includes('发票已添加')&&l.includes('重试 9/9'))).toBe(true)
+ expect(logs.some(l=>l.includes('2.pdf')&&l.includes('重试 1/9')&&l.includes('规格型号'))).toBe(true)
+ expect(finish().jobs[0].invoices.map(v=>v.status)).toEqual(['completed','attention','completed'])
 })
 it('平台录入日志保存全部失败尝试，待核实页列出跳过的票和需补录的合同',async()=>{
  const {port,j,events}=simulation(),dir=await fs.mkdtemp(path.join(os.tmpdir(),'nw-recognition-log-'))
@@ -109,9 +135,10 @@ it('平台录入日志保存全部失败尝试，待核实页列出跳过的票�
    return fs.readFile(path.join(base,(await fs.readdir(base))[0]))
   }
   const log=(await read('03_运行日志/平台录入日志')).toString()
-  expect(log.match(/识别填充未通过/g)).toHaveLength(8)
+  expect(log.match(/识别填充未通过/g)).toHaveLength(11)
   expect(log).toContain('规格型号不能为空')
-  expect(log).toContain('10 秒内未识别')
+  expect(log.match(/首次识别 · 10 秒内未识别/g)).toHaveLength(1)
+  expect(log.match(/重试 [1-9]\/9 · 10 秒内未识别/g)).toHaveLength(9)
   const report=await load(await read('02_录入结果/录入报告'))
   const s=report.getWorksheet('待核实')!
   expect([2,3,4].map(n=>s.getCell('D'+n).text)).toEqual(['识别失败已跳过','识别失败已跳过','合同待补录'])

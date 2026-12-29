@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {requireRecognitionTiming} from './recognition-timing'
 import {computed,ref,shallowRef,toRaw,onMounted,onBeforeUnmount,watch,nextTick} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {FolderPlus,FolderOpen,Library,Download,ShieldCheck,ClipboardCheck,FileSpreadsheet,Layers3,ArrowRight,Play,Pause,ChevronRight,HardDrive,RefreshCw,ExternalLink,CheckCircle2,Hourglass,UploadCloud,Files,FolderTree,History,TriangleAlert,ClipboardList} from 'lucide-vue-next'
@@ -27,7 +28,7 @@ const activeWorkers=new Map<Worker,(reason:Error)=>void>()
 let disposed=false
 const legacyImportAvailable=ref(false)
 const library=ref(''),page=ref(0),root=shallowRef<Root>(),config=ref<Config>(defaults())
-const invoiceMode=ref<'manual'|'platform'>('manual'),platformType=ref('')
+const invoiceMode=ref<'manual'|'platform'|'contract-only'>('manual'),platformType=ref('')
 const typesByPath=ref<Record<string,string>>({})
 const platformTypes=computed(()=>[...new Set(out.value?.preparedJobs?.flatMap(j=>j.invoices.map(v=>v.fields['发票类型']))||[platformType.value])].join('、'))
 function setTicketType(path:string,event:Event){
@@ -58,7 +59,7 @@ const outdatedBridge=computed(()=>needsBridgeUpgrade(browserState.value))
 const legacyBridge=computed(()=>isKnownLegacy(browserState.value))
 const canInspect=computed(()=>browserConnected.value&&(!outdatedBridge.value||legacyBridge.value))
 const platformPages=computed(()=>browserState.value.pages.filter(p=>{try{return ['www.bidding.csg.cn','bidding.csg.cn'].includes(new URL(p.url).hostname)}catch{return false}}))
-const entryStatus=computed(()=>draftEntryStatus({upgradeRequired:outdatedBridge.value,browserReady:!!selectedPageId.value&&platformPages.value.some(p=>p.id===selectedPageId.value),root:!!root.value,passed:!!out.value?.pass,ready:ready.value,connected:!!binding.value,jobs:jobs.value,mode:mode.value,selected:selected.value,busy:busy.value,running:running.value}))
+const entryStatus=computed(()=>draftEntryStatus({contractOnly:invoiceMode.value==='contract-only',upgradeRequired:outdatedBridge.value,browserReady:!!selectedPageId.value&&platformPages.value.some(p=>p.id===selectedPageId.value),root:!!root.value,passed:!!out.value?.pass,ready:ready.value,connected:!!binding.value,jobs:jobs.value,mode:mode.value,selected:selected.value,busy:busy.value,running:running.value}))
 const blocked=computed(()=>!entryStatus.value.allowed)
 const issues=computed(()=>out.value?.issues.filter(x=>(!level.value||x.level===level.value)&&(!sheet.value||x.sheet===sheet.value)&&(!filter.value||JSON.stringify(x).includes(filter.value.trim())))||[])
 function notice(s:string){tip.value=s;tipKind.value='success';error.value='';ElMessage.success(s)}
@@ -115,7 +116,7 @@ async function useRoot(h:Root,selection?:Awaited<ReturnType<typeof selectLibrary
  typesByPath.value={}
  const saved=await db.read('invoice-mode:'+id)
  const rules=settings.dictionaries
- invoiceMode.value=saved?.mode==='platform'?'platform':'manual'
+ invoiceMode.value=saved?.mode==='contract-only'||saved?.mode==='platform'?saved.mode:'manual'
  platformType.value=rules.invoiceTypes.includes(saved?.type)?saved.type:rules.invoiceTypes.find(t=>rules.invoiceCodePresence[t]==='不适用')||rules.invoiceTypes[0]||''
  page.value=0
  await refresh()
@@ -277,7 +278,7 @@ function pick(kind:'new'|'open'|'last'){void act('打开本地目录',async()=>{
 const actions=[['template','生成空白总表','另存一份五表模板',FileSpreadsheet],['example','生成填写样例','样例与正式资料隔离',Files],['cleanup-legacy','清理旧空目录','清理根目录空置的 01—04',FolderTree],['upgrade','迁移模板','转换旧表，另存副本',RefreshCw]] as const
 function tool(kind:string){void act(kind==='upgrade'?'迁移模板':'正在生成文件',async()=>{if(!root.value)throw Error('请先打开资料库');if(['folders','template','example','upgrade'].includes(kind))await checkSettings(library.value,plain(config.value));if(kind==='folders')clear();const msg=await worker(kind,kind==='mark'?out.value:undefined);if(kind==='cleanup-legacy'){notice(`已清理 ${msg.removed.length} 个旧空目录，保留 ${msg.retained.length} 个有内容的目录`);if(msg.errors.length)error.value='部分目录清理失败，请检查占用或权限。'+msg.errors.join('、')}else notice(msg||'已生成，请在资料库中查看')})}
 async function remember(o:Result){const h={id:o.id,time:o.time,file:root.value!.name,counts:totals(o),pass:o.pass};history.value=[h,...history.value].slice(0,100);await db.keep('audits:'+library.value,plain(history.value))}
-function audit(){void act('正在预检',async()=>{if(!root.value)throw Error('请先打开资料库');await requireDirectoryPermission(root.value);clear();page.value=1;await checkSettings(library.value,plain(config.value));const o=await worker('audit',invoiceMode.value==='platform'?{platform:{invoiceType:platformType.value,typesByPath:typesByPath.value}}:undefined) as Result;out.value=o;await remember(o);ready.value=o.pass;if(o.pass)notice('整表预检通过，已生成检查报告和 '+o.preparedJobs!.length+' 份合同的录入清单。');else warnNotice('整表预检未通过，请按检查明细修正后重新预检。');void auth.writeOperationLog('precheck',{passed:o.pass,errorCount:totals(o)[0],reviewCount:totals(o)[1],warningCount:totals(o)[2]},library.value)})}
+function audit(){void act('正在预检',async()=>{if(!root.value)throw Error('请先打开资料库');await requireDirectoryPermission(root.value);clear();page.value=1;await checkSettings(library.value,plain(config.value));const o=await worker('audit',invoiceMode.value==='contract-only'?{contractOnly:true}:invoiceMode.value==='platform'?{platform:{invoiceType:platformType.value,typesByPath:typesByPath.value}}:undefined) as Result;out.value=o;await remember(o);ready.value=o.pass;if(o.pass)notice('整表预检通过，已生成检查报告和 '+o.preparedJobs!.length+' 份合同的录入清单。');else warnNotice('整表预检未通过，请按检查明细修正后重新预检。');void auth.writeOperationLog('precheck',{passed:o.pass,errorCount:totals(o)[0],reviewCount:totals(o)[1],warningCount:totals(o)[2]},library.value)})}
 function exportData(name:string,data:string|Uint8Array){const u=URL.createObjectURL(new Blob([data as BlobPart]));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)}
 function resolveReview(i:any){void act('记录复核',async()=>{const o=out.value!;const {value}=await ElMessageBox.prompt('仅限已核实的业务差异，请填写凭证依据和复核结论。','人工复核：'+i.sheet+' '+i.cell,{inputPattern:/^.{6,200}$/,inputErrorMessage:'请填写 6 到 200 个字',confirmButtonText:'记录复核',cancelButtonText:'取消'});const copy=plain(o);const item=copy.issues[o.issues.indexOf(i)];item.level='WARNING';item.fix='经办人复核：'+value;copy.id='CHECK-'+stamp();copy.time=now();copy.pass=copy.issues.every(x=>x.level==='WARNING');const {saveAudit,recheck}=await import('./library');if(copy.pass)await recheck(root.value!,plain(config.value),copy);await saveAudit(root.value!,copy);out.value=copy;await remember(copy);ready.value=copy.pass;notice('复核依据已写入新报告')})}
 const detailPage=computed(()=>platformPages.value.find(p=>p.id===selectedPageId.value&&new URL(p.url).pathname.endsWith('/ResourceSupportingMaterialsPrfEdit.html')))
@@ -310,7 +311,7 @@ function link(){void act('连接当前申报页',async()=>{
  if(!requested||requested!==selectedPageId.value||!canInspect.value)throw Error('所选申报页面已变化，请核对后重新连接')
  const b=await connect(requested)
  if(snapshot!==out.value||!ready.value||selectedPageId.value!==requested)throw Error('资料库或申报页面已切换，请重新连接')
- if(snapshot.platform&&!b.s.platformRecognition)throw Error('当前连接器不支持南网识别填充。请安装 1.15.0 或更高版本的连接器，再重新连接申报页。')
+ if(snapshot.platform)requireRecognitionTiming(b.s)
  const prepared=bindPreparedJobs(snapshot.preparedJobs,b.s.category)
  binding.value=b;jobs.value=prepared;selected.value=prepared[0]?.yj||''
  await refresh()
@@ -319,7 +320,7 @@ function link(){void act('连接当前申报页',async()=>{
 })}
 
 function start(){if(blocked.value||!binding.value||!jobs.value.length)return;void act('准备录入',async()=>{const o=out.value!,b=binding.value!,key=scopeKey(b,config.value),verifyOnly=mode.value==='仅核对',batch=batchKey(o),todo:Job[]=[];for(const j of jobs.value){const done=await db.read('done:'+key+j.yj);if(mode.value==='录入选中的合同'?j.yj===selected.value:verifyOnly||mode.value==='录入所有合同'||done!==batch)todo.push(j)}if(!todo.length)throw Error('没有剩余任务，可选仅核对')
- await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。${o.platform?'南网识别填充（'+platformTypes.value+'）。'+(verifyOnly?'仅核对本机已记录票号的发票。':'重试 3 次仍失败的发票将跳过并记入报告，其他发票继续录入。'):''}请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
+ await confirm(`${[config.value.supplier,config.value.batch].filter(Boolean).join(' · ')} · 共 ${todo.length} 份合同。${o.contractOnly?(verifyOnly?'只核对合同信息及合同附件。':'只填写合同信息、上传合同附件并保存，不录入发票。'):o.platform?'南网识别填充（'+platformTypes.value+'）。'+(verifyOnly?'仅核对本机已记录票号的发票。':'识别超时最多重试 9 次。确认时缺少规格型号则直接跳过，记入报告并继续下一张。'):''}请确认当前申报页对应本批次品类、申请主体与所选合同信息一致，并核对已有数据。${verifyOnly?'仅回读现有记录，缺失时停止，不会新增或保存。':'将真实上传附件并保存草稿，遇到不一致立即停止，不做正式提交。'}`)
  paused.value=false;running.value=true;ownsProgress=false;progressStorageWarning.value='';progressRunFilter.value='';busy.value='重新核对文件指纹'
  progress.value=createProgress(todo,key,mode.value,crypto.randomUUID())
  const runStartedAt=new Date(progress.value.startedAt).toISOString()
@@ -340,7 +341,7 @@ function start(){if(blocked.value||!binding.value||!jobs.value.length)return;voi
  }finally{running.value=false;await refresh()}
 
  })}
-const steps=['整理合同与发票','整表预检','保存草稿']
+const steps=computed(()=>[invoiceMode.value==='contract-only'?'整理合同和合同附件':'整理合同与发票','整表预检','保存草稿'])
 function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='';error.value='';window.scrollTo(0,0)}}
 </script>
 <template>
@@ -349,7 +350,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <nav><button v-for="(n,i) in nav" :class="{active:page===i}" @click="goto(i)"><component :is="n.icon"/><span>{{n.name}}</span><b v-if="i===1&&stats[0]">{{stats[0]}}</b></button></nav>
 <div class="asfoot"><div><HardDrive/> 本机存储 <span>v{{appVersion}}</span></div>资料仅在本机处理，按需上传至申报平台。</div></aside>
 <main><header><div class="crumb"><span>业绩申报</span><ChevronRight/>{{nav[page].name}}</div><div class="status"><i :class="{ok:root}"/>{{root?.name||'未打开资料库'}}</div><div class="user-menu"><span>{{authProfile?.display_name||authProfile?.email}}</span><button v-if="authIsAdmin" class="text" @click="adminOpen=true"><ShieldCheck/>管理后台</button><button class="text" @click="auth.signOut().catch(()=>{})">退出</button></div></header>
-<div class="wrap"><div class="pagehead"><div><h1>{{nav[page].name}}</h1><p>{{['准备业绩总表与附件，核对无误后再录入平台。',invoiceMode==='platform'?'南网识别填充：核对合同及发票附件，不检查两张发票工作表。':'检查本批次总表中的单元格数据类型、重复记录、字典选项值及合同、发票、明细和附件关联，异常会暂停整批录入。','只保存草稿，盖章和正式提交由您完成。','查看本机最近的检查记录和草稿处理进度。'][page]}}</p></div><button v-if="page===1||page===0&&root" class="primary" @click="audit" :disabled="!root||!!busy"><ShieldCheck/>{{out?'重新预检':'开始整表预检'}}</button></div>
+<div class="wrap"><div class="pagehead"><div><h1>{{nav[page].name}}</h1><p>{{['准备业绩总表与附件，核对无误后再录入平台。',invoiceMode==='contract-only'?'仅核对合同信息和合同附件，跳过发票工作表和所有发票附件。':invoiceMode==='platform'?'南网识别填充：核对合同及发票附件，不检查两张发票工作表。':'检查本批次总表中的单元格数据类型、重复记录、字典选项值及合同、发票、明细和附件关联，异常会暂停整批录入。','只保存草稿，盖章和正式提交由您完成。','查看本机最近的检查记录和草稿处理进度。'][page]}}</p></div><button v-if="page===1||page===0&&root" class="primary" @click="audit" :disabled="!root||!!busy"><ShieldCheck/>{{out?'重新预检':'开始整表预检'}}</button></div>
 <div v-if="outdatedBridge" class="banner warn" role="status"><TriangleAlert/><span><template v-if="legacyBridge"><strong>浏览器服务待更新。</strong>可以先连接查看申报页，更新后才能录入草稿。<button type="button" :disabled="!!busy||running" @click="upgradeBrowser">更新浏览器服务</button></template><template v-else>浏览器服务版本不匹配。请保存未完成内容，检查本机连接器版本并联系管理员更新，再刷新页面列表。</template></span></div>
 <div v-if="error" class="banner err" role="alert"><TriangleAlert/><div><strong>{{error.split('\n下一步：')[0]}}</strong><div v-if="error.includes('\n下一步：')" class="next-action">下一步：{{error.split('\n下一步：').slice(1).join('；')}}</div></div></div>
 <div v-else-if="busy||tip" class="banner" :class="{warn:tipKind==='warning'}"><component :is="busy?Hourglass:CheckCircle2"/>{{busy||tip}}</div>
@@ -364,6 +365,7 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
   <select id="invoice-input-mode" v-model="invoiceMode" :disabled="!root||!!busy||running" @change="changeInvoiceMode">
    <option value="manual">手动在总表输入发票信息</option>
    <option value="platform">利用南网平台发票信息识别功能录入发票信息</option>
+   <option value="contract-only">只录入合同信息，不录入发票信息</option>
   </select>
   <template v-if="invoiceMode==='platform'">
    <label for="platform-type">默认发票类型</label>
@@ -374,16 +376,17 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
  </div>
  <p v-if="!root">打开资料库后可选择发票录入方式。</p>
  <p v-else-if="invoiceMode==='manual'">按原流程填写总表中的“发票信息”和“发票物资明细”。预检通过后，按总表内容录入。</p>
+ <p v-else-if="invoiceMode==='contract-only'">只需填写“合同信息”并准备合同附件。整表预检不检查“发票信息”“发票物资明细”、发票原件或查验截图。合同保存成功后直接返回列表，继续录入下一份。</p>
  <p v-else>只需填写合同信息。每张发票单独建一个文件夹，放入发票原件和一份查验结果截图。整表预检跳过两张发票工作表，仍核对合同和附件。若有不同票种，预检后可逐张调整类型。识别结果请在正式提交前复核。</p>
- <p v-if="root&&invoiceMode==='platform'">此方式需要连接器 1.15.0 或更高版本。<a href="https://github.com/wyf-cloud/nanwang-performance-assistant/releases/tag/connector-v1.15.0" target="_blank" rel="noopener noreferrer">下载 Windows 连接器 1.15.0</a></p>
+ <p v-if="root&&invoiceMode==='platform'">此方式需要连接器 1.15.2 或更高版本。<a href="https://github.com/wyf-cloud/nanwang-performance-assistant/releases/tag/connector-v1.15.2" target="_blank" rel="noopener noreferrer">下载 Windows 连接器 1.15.2</a></p>
 </section>
-<ProjectDirectoryGuide :root-name="root?.name" :platform="invoiceMode==='platform'"/>
+<ProjectDirectoryGuide :root-name="root?.name" :platform="invoiceMode==='platform'" :contract-only="invoiceMode==='contract-only'"/>
 <h3>资料准备 <span>{{config.batch}}</span></h3><section class="tools"><button v-for="[k,n,s,icon] of actions" @click="tool(k)" :disabled="!root||!!busy" :title="root?s:'先创建或打开资料库'"><span class="tile"><component :is="icon"/></span><span>{{n}}<small>{{s}}</small></span><ChevronRight/></button></section>
 <h3>申报流程</h3><section class="flow"><button v-for="(s,i) in steps" @click="goto([0,1,2][i])"><strong>{{i+1}}</strong>{{s}}<ArrowRight v-if="i!==steps.length-1"/></button></section>
 </template>
 <div v-if="root" v-show="page===0" :key="library"><ProjectWorkspace :root="root" :config="config" :library="library" :busy="busy" :run-worker="worker" :database="db" :account-id="accountId" @changed="clear"/></div>
-<template v-if="page===1"><section v-if="!out" class="empty"><ClipboardList/><h2>{{root?'等待整表预检':'先打开业绩资料库'}}</h2><p><template v-if="invoiceMode==='platform'">南网识别填充 · {{platformType}}。只检查合同与附件配对，不检查“发票信息”和“发票物资明细”工作表。</template><template v-else>检查工作簿中的单元格数据类型、重复记录、字典选项值及合同、发票、明细和附件关联。下拉规则本身不参与预检。</template><br>报告与日志分别保存在 02_录入结果 和 03_运行日志。</p><button @click="goto(0)">前往资料工作台<ArrowRight/></button></section>
-<template v-else><section class="result"><h2 :class="out.pass?'good':'red'">{{out.pass?(ready||!out.platform?'本地预检通过':'请重新预检'):'整表已暂停'}}</h2><p>{{out.time}} · {{out.rows[0].length}} 份合同 · <template v-if="out.platform">南网识别填充 · {{platformTypes}} · {{platformCount===undefined?'清单未生成':platformCount+' 张待识别发票'}} · 已跳过两张发票工作表</template><template v-else>{{out.rows[2].length}} 张发票 · {{out.rows[3].length}} 条明细 · 数据类型、重复记录、字典选项值及合同、发票、明细和附件关联</template></p><div class="row"><button v-for="(k,i) of ['ERROR','REVIEW','WARNING']" :class="{selected:level===k}" @click="level=level===k?'':k">{{['错误','待核实','警告'][i]}} {{stats[i]}}</button><button class="text" @click="act('导出预检日志',async()=>exportData(out!.id+'.log',log(out!)))"><Download/>日志</button><button class="text" @click="act('导出检查报告',async()=>exportData(out!.id+'.xlsx',await report(out!)))">检查报告</button><button class="text" @click="tool('mark')" :disabled="!!busy||!out.issues.length">生成标注副本</button></div></section>
+<template v-if="page===1"><section v-if="!out" class="empty"><ClipboardList/><h2>{{root?'等待整表预检':'先打开业绩资料库'}}</h2><p><template v-if="invoiceMode==='contract-only'">只录入合同信息。请核对合同信息和销售合同附件路径，无需准备发票和查验截图。</template><template v-else-if="invoiceMode==='platform'">南网识别填充 · {{platformType}}。只检查合同与附件配对，不检查“发票信息”和“发票物资明细”工作表。</template><template v-else>检查工作簿中的单元格数据类型、重复记录、字典选项值及合同、发票、明细和附件关联。下拉规则本身不参与预检。</template><br>报告与日志分别保存在 02_录入结果 和 03_运行日志。</p><button @click="goto(0)">前往资料工作台<ArrowRight/></button></section>
+<template v-else><section class="result"><h2 :class="out.pass?'good':'red'">{{out.pass?(ready||!out.platform?'本地预检通过':'请重新预检'):'整表已暂停'}}</h2><p>{{out.time}} · {{out.rows[0].length}} 份合同 · <template v-if="out.contractOnly">只录入合同信息 · {{out.attachments.length}} 个合同附件 · 已跳过发票工作表和发票附件</template><template v-else-if="out.platform">南网识别填充 · {{platformTypes}} · {{platformCount===undefined?'清单未生成':platformCount+' 张待识别发票'}} · 已跳过两张发票工作表</template><template v-else>{{out.rows[2].length}} 张发票 · {{out.rows[3].length}} 条明细 · 数据类型、重复记录、字典选项值及合同、发票、明细和附件关联</template></p><div class="row"><button v-for="(k,i) of ['ERROR','REVIEW','WARNING']" :class="{selected:level===k}" @click="level=level===k?'':k">{{['错误','待核实','警告'][i]}} {{stats[i]}}</button><button class="text" @click="act('导出预检日志',async()=>exportData(out!.id+'.log',log(out!)))"><Download/>日志</button><button class="text" @click="act('导出检查报告',async()=>exportData(out!.id+'.xlsx',await report(out!)))">检查报告</button><button class="text" @click="tool('mark')" :disabled="!!busy||!out.issues.length">生成标注副本</button></div></section>
 <details v-if="out.platform&&out.preparedJobs" class="block ticket-list">
  <summary>查看待识别发票，逐张调整类型（{{platformCount}} 张）</summary>
  <p>默认使用工作台选择的类型。若本批包含多种发票，调整下方对应文件的类型后点击“重新预检”。单张设置仅在当前资料库本次打开期间保留。</p>
@@ -409,11 +412,12 @@ function goto(i:number){if(!running.value&&!busy.value){page.value=i;tip.value='
 <div v-if="platformPages.length" class="row browser-page-select"><label for="platform-page">当前申报页面</label><select id="platform-page" v-model="selectedPageId" @change="unbindPage" :disabled="!!busy||running"><option v-for="p in platformPages" :key="p.id" :value="p.id">{{p.title||p.url}}</option></select></div>
 <div v-else class="connection-explanation"><template v-if="browserConnected"><strong>尚未发现南网页面</strong><p>打开南网浏览器并完成登录，再在浏览器中进入合同业绩列表。连接正常时页面列表每 3 秒自动刷新，也可手动刷新。</p></template><template v-else><strong>请先连接本机连接器</strong><p>连接中断后会停止自动刷新。检查本机连接器运行状态及浏览器的本地网络访问权限，然后点击“刷新页面列表”重试。尚未安装时请联系管理员获取安装方式。</p></template></div>
 <div class="row"><button @click="link" :disabled="!!busy||!canInspect||!selectedPageId||!out?.pass||!ready" :title="!selectedPageId?'先打开专用浏览器并进入南网申报页':!out?.pass||!ready?'先完成数据预检':'连接所选南网页面并确认当前申请'"><ExternalLink/>{{binding?'重新连接申报页':'连接申报页'}}</button><button @click="goto(1)" :disabled="!!busy||running">{{out?.pass?'查看检查报告':'前往数据预检'}}</button></div>
-<div v-if="detailPage&&canInspect&&!running&&!outdatedBridge" class="row"><button @click="checkDetailEditor" :disabled="!!busy||browserChecking">检查明细首格</button><small>只尝试激活已打开的发票物资明细首格，不填写、不保存。</small></div>
+<div v-if="invoiceMode!=='contract-only'&&detailPage&&canInspect&&!running&&!outdatedBridge" class="row"><button @click="checkDetailEditor" :disabled="!!busy||browserChecking">检查明细首格</button><small>只尝试激活已打开的发票物资明细首格，不填写、不保存。</small></div>
 <template v-if="binding"><h3>{{binding.s.category||'申报页'}}已连接{{outdatedBridge?'（只读）':''}}</h3><p>申请标识尾号 {{binding.s.id.slice(-6)}} · 待录入 {{jobs.length}} 份合同</p></template>
 </section>
 <section class="block draft-save"><h2>保存草稿</h2>
-<p v-if="out?.platform"><strong>南网识别填充 · {{platformTypes}}</strong> · 每张发票等待 10 秒。识别未填满或规格型号为空时最多重试 3 次，仍失败则跳过并在录入报告中列出。仅核对时按本机已识别的票号检查附件。</p><p>可选择录入选中的合同进行单份试录，或录入本批次所有合同。批量时每份依次新增、填写、保存并返回列表。执行中请保持助手网页和南网专用浏览器开启，不要手动操作申报表单。中断后请回到原申报列表，重新预检、连接，已有记录先回读再处理。「仅核对」只检查平台已有草稿，缺少记录时停止。</p>
+<p v-if="out?.contractOnly"><strong>只录入合同信息，不录入发票信息</strong> · 新合同只填写合同页面并上传合同附件，确认保存后返回供应商业绩评审编辑页。已有合同只核对合同信息和附件，不改动已有发票。</p>
+<p v-else-if="out?.platform"><strong>南网识别填充 · {{platformTypes}}</strong> · 每次识别最多等待 10 秒，填好即确认。未填完整时最多重试 9 次（共 10 次）。确认时提示规格型号为空，直接跳过，不再重试。跳过的发票会列入录入报告。仅核对时按本机已识别的票号检查附件。</p><p>可选择录入选中的合同进行单份试录，或录入本批次所有合同。批量时每份依次新增、填写、保存并返回列表。执行中请保持助手网页和南网专用浏览器开启，不要手动操作申报表单。中断后请回到原申报列表，重新预检、连接，已有记录先回读再处理。「仅核对」只检查平台已有草稿，缺少记录时停止。</p>
 <div v-if="entryStatus.reasons.length&&!running" class="entry-blockers" role="status" aria-live="polite"><strong>{{running?'正在执行任务':'开始前还需完成'}}</strong><ul><li v-for="reason in entryStatus.reasons" :key="reason">{{reason}}</li></ul></div>
 <div v-else-if="!running" class="entry-ready" role="status"><CheckCircle2/>录入条件已满足，可以{{mode==='仅核对'?'核对现有草稿':'开始保存草稿'}}。</div>
 <div class="row"><select v-model="mode" :disabled="running||!!busy" aria-label="录入模式"><option value="录入选中的合同">录入选中的合同</option><option value="录入所有合同">录入所有合同</option><option value="仅核对">仅核对</option></select><select v-if="mode==='录入选中的合同'" v-model="selected" :disabled="running||!!busy||!jobs.length" aria-label="选择试录合同"><option value="" disabled>{{binding?'当前批次没有可录入合同':'连接申报页后显示待录入合同'}}</option><option v-for="j in jobs" :key="j.yj" :value="j.yj">{{j.ht}} · {{j.fields['产品型号']}} · {{j.fields['合同签订日期']}} · {{j.fields['合同金额（万元）']}} 万元 · {{j.name}}</option></select></div>

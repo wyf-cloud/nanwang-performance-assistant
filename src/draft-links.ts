@@ -45,7 +45,6 @@ export function linkError(issue:Issue){
 // The same normalized rows and attachment snapshot must be used at both gates.
 export function resolveDraftLinks(o:Result){
  const [contracts,applications,invoices,details,links]=o.rows
- const byContract=group(invoices,'ht'),byInvoice=group(details,'fp'),byJob=group(links,'yj')
  const heads=new Map(contracts.map(row=>[row.d.ht,row]))
  const match=createFileMatcher(o.attachments.map(a=>a.path))
  const issues:Issue[]=[],batch:LinkedContract[]=[]
@@ -70,7 +69,7 @@ export function resolveDraftLinks(o:Result){
  }
  // Report all queue conversion problems on their original cells, not as a connection error.
  if(!contracts.length)issues.push({level:'ERROR',code:'E6002',sheet:tabs[0],cell:'',r:0,col:0,
-  field:'合同名称',raw:'',actual:'',expected:'',why:'总表中没有可录入的合同',fix:'先填写合同、发票和物资明细，再开始整表预检。',context:{}})
+  field:'合同名称',raw:'',actual:'',expected:'',why:'总表中没有可录入的合同',fix:o.contractOnly?'请填写合同信息和销售合同附件路径，再开始整表预检。':'先填写合同、发票和物资明细，再开始整表预检。',context:{}})
  for(const row of contracts){
   const {ht,name,note,total}=row.d,context={ht,name,yj:'YJ'+ht.slice(2)}
   const error=noteLengthError(note||'')
@@ -78,6 +77,16 @@ export function resolveDraftLinks(o:Result){
   if(!finiteDecimal(total)&&!o.issues.some(x=>x.sheet===tabs[0]&&x.cell==='E'+row.r))
    problem(row,0,'total',context,'合同金额为空或不是有效数值','请按万元填写合同金额。','E2002')
  }
+ // A contract-only snapshot never links invoice rows, even if an old invoice sheet exists.
+ if(o.contractOnly){
+  for(const {d:j} of applications){
+   const head=heads.get(j.ht)!,h=head.d
+   const files=attachments(head,{ht:h.ht,yj:j.yj,name:h.name||'未填写合同名称'},[0])
+   batch.push({h,j,files,tag:new Map(),invoices:[]})
+  }
+  return {issues,batch}
+ }
+ const byContract=group(invoices,'ht'),byInvoice=group(details,'fp'),byJob=group(links,'yj')
  for(const row of details){
   const rate=row.d.rate||''
   if(/^\d/.test(rate)&&!rate.endsWith('%')&&!finiteDecimal(rate))

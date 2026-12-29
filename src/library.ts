@@ -75,12 +75,12 @@ export async function prepare(root:Root,c:Config,kind:string){const w=await load
  const paths=hs.flatMap(h=>dirs.slice(0,3).map(p=>p+'/'+h));for(const {d} of o.rows[2])if(d.proofFile&&hs.includes(d.ht)&&idOK(d.fp,2))paths.push(`${dirs[3]}/${d.ht}/${d.fp}`)
  let created=0;for(const p of paths){try{await dir(root,p)}catch(e:any){if(e.name!=='NotFoundError')throw e;await dir(root,p,true);created++}}return `共 ${paths.length} 个目录，新建 ${created} 个，其余已保留`
 }
-export async function index(root:Root){const files=new Map<string,File>()
+export async function index(root:Root,contractOnly=false){const files=new Map<string,File>()
  async function walk(h:Root,p:string,depth:number){for await(const [n,item] of h.entries()){
  if(/^(\.|~\$|desktop\.ini$|thumbs\.db$)/i.test(n)||/\.txt$/i.test(n))continue
  if(item.kind==='directory'){if(depth>3)throw Error('附件目录过深：'+p);await walk(item,p+n+'/',depth+1)}else files.set(p+n,await item.getFile())}}
- for(const p of dirs){try{await walk(await dir(root,p),p+'/',0)}catch(e:any){if(e.name!=='NotFoundError')throw e}}
- const projects=await scanProjects(root);for(const item of projects.files)files.set(item.path,item.file)
+ for(const p of contractOnly?[dirs[0]]:dirs){try{await walk(await dir(root,p),p+'/',0)}catch(e:any){if(e.name!=='NotFoundError')throw e}}
+ const projects=await scanProjects(root,{contractOnly});for(const item of projects.files)files.set(item.path,item.file)
  return files}
 function canonicalPath(path:string){let value=path.trim().replaceAll('\\','/');while(value.startsWith('./'))value=value.slice(2);return value.split('/').filter(Boolean).join('/').toLocaleLowerCase('en-US')}
 export async function ensureOfficialWorkbook(root:Root,c:Config){
@@ -160,18 +160,20 @@ async function savePreflightMarks(root:Root,marks:PreflightCellMark[]){
  try{await file(root,preflightMarkState);await replace(root,preflightMarkState,data)}
  catch(e:any){if(e.name!=='NotFoundError')throw e;await write(root,preflightMarkState,data)}
 }
-export async function audit(root:Root,c:Config,onProgress=(s:string)=>{},platform?:Result['platform']){
+export async function audit(root:Root,c:Config,onProgress=(s:string)=>{},selection?:Result['platform']|'contract-only'){
  const o=blank()
+ const contractOnly=selection==='contract-only',platform=contractOnly?undefined:selection
+ if(contractOnly)o.contractOnly=true
  if(platform)o.platform=platform
  try{
   c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并检查数据类型、重复记录和字典选项值')
   const original=await bookBytes(root),previous=await readPreflightMarks(root)
   if(platform&&[platform.invoiceType,...Object.values(platform.typesByPath||{})].some(type=>!c.dictionaries.invoiceTypes.includes(type)))throw Error('请在资料工作台选择当前资料库支持的发票类型，再重新预检。')
   validate(await load(original),c,o)
-  onProgress('记录附件指纹');await inspect(o,await index(root),onProgress,false)
-  onProgress(platform?'核对合同和每张发票的附件、查验结果截图':'核对合同、发票、物资明细及附件路径，生成录入清单')
+  onProgress(contractOnly?'记录合同附件指纹':'记录附件指纹');await inspect(o,await index(root,contractOnly),onProgress,false)
+  onProgress(contractOnly?'核对合同信息和合同附件，生成仅合同录入清单':platform?'核对合同和每张发票的附件、查验结果截图':'核对合同、发票、物资明细及附件路径，生成录入清单')
   prepareDraftJobs(o)
-  const marked=await updatePreflightAnnotations(original,o.issues,previous,!!platform)
+  const marked=await updatePreflightAnnotations(original,o.issues,previous,contractOnly||!!platform)
   if(marked.changed){
    const markedBook=await load(marked.bytes)
    await commitWorkbook(root,original,markedBook,'整表预检标注前')
@@ -185,9 +187,9 @@ export async function audit(root:Root,c:Config,onProgress=(s:string)=>{},platfor
  }catch(e){const {reason,action}=explainFailure(e,'preflight');addError(o,reason,action,'E9001')}
  o.pass=!o.issues.some(x=>x.level!=='WARNING');return o
 }
-export async function recheck(root:Root,c:Config,o:Result){if(!o.pass||o.config!==configKey(c)||digest(await bookBytes(root))!==o.hash)throw Error('总表或规则已变化，请重新执行整表检查');const files=await index(root);for(const a of o.attachments){const f=files.get(a.path);if(!f||f.size!==a.size||await hash(f)!==a.hash)throw Error('附件已改变或找不到：'+a.path)}}
+export async function recheck(root:Root,c:Config,o:Result){if(!o.pass||o.config!==configKey(c)||digest(await bookBytes(root))!==o.hash)throw Error('总表或规则已变化，请重新执行整表检查');const files=await index(root,o.contractOnly);for(const a of o.attachments){const f=files.get(a.path);if(!f||f.size!==a.size||await hash(f)!==a.hash)throw Error('附件已改变或找不到：'+a.path)}}
 export async function saveAudit(root:Root,o:Result){try{await write(root,reportDir+'/'+o.id+'.xlsx',await report(o));await write(root,checkDir+'/'+o.id+'.log',log(o))}catch(e:any){o.pass=false;const {reason,action}=explainFailure(e,'preflight');addError(o,'检查报告或日志未能保存：'+reason,action+' 请检查 02_录入结果 和 03_运行日志 的写入权限。','E9002');try{await write(root,logs+'/系统异常日志/'+o.id+'.log',log(o))}catch{/** UI keeps local fallback */}}}
-export async function mark(root:Root,o:Result){const b=await bookBytes(root);if(digest(b)!==o.hash)throw Error('工作簿已变化，请先重新检查');await write(root,reportDir+'/标注副本_'+stamp()+'.xlsx',await annotated(b,o.issues,!!o.platform))}
+export async function mark(root:Root,o:Result){const b=await bookBytes(root);if(digest(b)!==o.hash)throw Error('工作簿已变化，请先重新检查');await write(root,reportDir+'/标注副本_'+stamp()+'.xlsx',await annotated(b,o.issues,!!o.platform||!!o.contractOnly))}
 
 
 
