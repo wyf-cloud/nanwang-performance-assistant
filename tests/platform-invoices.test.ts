@@ -1,3 +1,4 @@
+import {recognitionTiming,requireRecognitionTiming,type RecognitionTiming} from '../src/recognition-timing'
 import {expect,it} from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -60,8 +61,8 @@ it('项目内按发票子目录配对，跨项目同名文件不混用，缺截�
  const ambiguous=sample(['甲','甲']);prepareDraftJobs(ambiguous)
  expect(ambiguous.issues[0].why).toContain('多份合同')
 })
-function simulation(){
- const o=sample(['甲']);prepareDraftJobs(o)
+function simulation(timing:RecognitionTiming|undefined={intervalSeconds:10,retryCount:9}){
+ const o=sample(['甲']);o.platform!.timing=timing;prepareDraftJobs(o)
  const j:Job=o.preparedJobs![0]
  j.invoices=[1,2,3].map(i=>({...j.invoices[0],id:'FP'+i,files:{发票附件:[i+'.pdf'],查验结果截图:[i+'.png']}}))
  let p=createProgress([j],'scope','录入所有合同','test'),n=0
@@ -84,6 +85,33 @@ function simulation(){
  }
  return {port,j,trace,logs,events,finish:()=>finishProgress(applyProgress(p,{report:'ready'}))}
 }
+it('新建识别清单默认等待 40 秒，首次加 3 次重试；旧连接器必须提示升级',()=>{
+ const o=sample(['甲']);prepareDraftJobs(o)
+ expect(o.preparedJobs![0].invoices[0].timing).toEqual({intervalSeconds:40,retryCount:3})
+ expect(()=>requireRecognitionTiming({platformRecognition:true})).toThrow('1.15.4')
+ expect(()=>requireRecognitionTiming({platformRecognition:true,customRecognitionTiming:true})).not.toThrow()
+})
+it.each([[40,3],[2,0],[7,12]])('自定义间隔 %i 秒、重试 %i 次传到连接器，计数不含首次',async(intervalSeconds,retryCount)=>{
+ const timing={intervalSeconds,retryCount}
+ const {port,j,trace,logs}=simulation(timing),call=port.call
+ j.invoices=j.invoices.slice(0,1)
+ port.call=async(op,data)=>{
+  if(op==='beginRecognition'||op==='recognizeInvoice')expect(data.timing).toEqual(timing)
+  return call(op,data)
+ }
+ await execute(port,[j])
+ expect(trace.filter(op=>op==='recognizeInvoice')).toHaveLength(1+retryCount)
+ expect(trace.filter(op=>op==='cancelRecognition')).toHaveLength(1)
+ expect(logs.filter(line=>line.includes('识别填充未通过')&&line.includes(intervalSeconds+' 秒内'))).toHaveLength(retryCount+1)
+})
+it('拒绝空值、非整数、负数和无效时间，0 次重试有效',()=>{
+ for(const bad of [null,'',-1,1.5,'1e1',NaN,Infinity,Number.MAX_SAFE_INTEGER]){
+  expect(()=>recognitionTiming({intervalSeconds:bad as number,retryCount:3})).toThrow('重试间隔')
+  expect(()=>recognitionTiming({intervalSeconds:40,retryCount:bad as number})).toThrow('重试次数')
+ }
+ expect(()=>recognitionTiming({intervalSeconds:0,retryCount:3})).toThrow('重试间隔')
+ expect(recognitionTiming({intervalSeconds:1,retryCount:0}).retryCount).toBe(0)
+})
 it('超时共点击十次，缺规格仅点一次，每次都记录，只上传一次，安全退出再继续，部分成功不标完成',async()=>{
  const {port,j,trace,logs,finish}=simulation()
  await execute(port,[j])

@@ -1,3 +1,4 @@
+import {recognitionTiming} from './recognition-timing'
 import {guidedMessage} from './error-guide'
 import {requireSupabase} from './supabase'
 import type {DeviceIdentity} from './device-binding'
@@ -193,7 +194,8 @@ export async function sendPlatformMessage(pageId:string,op:string,data:any={},in
  // Invoice attachments run sequentially (two 10s readiness gates + 90s upload
  // per group). Leave the page its own retry budget; never replay an invoice.
  // Each additional blank-window attempt may wait for close, Edit, grid, row and editor.
- const invoiceTimeout=['invoice','beginRecognition','verifyRecognized'].includes(op)?150_000+3*85_000+110_000*Math.min(3,Object.keys(data?.files||{}).length):undefined
+ const invoiceTimeout=op==='recognizeInvoice'?120_000+recognitionTiming(data?.timing).intervalSeconds*1000
+  :['invoice','beginRecognition','verifyRecognized'].includes(op)?150_000+3*85_000+110_000*Math.min(3,Object.keys(data?.files||{}).length):undefined
  return request<{data:any}>('/api/platform/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)},undefined,invoiceTimeout)
 }
 

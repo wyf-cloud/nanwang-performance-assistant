@@ -94,7 +94,7 @@ async function controls(){return page.evaluate(()=>{
 
 describe('南网平台识别填充',()=>{
  const digital='数电发票(不含发票代码)',paper='纸质发票/电子发票(含发票代码)'
- async function begin(fail=false,missingModel=true){
+ async function begin(fail=false,missingModel=true,timing?:{intervalSeconds:number,retryCount:number}){
   invoiceExtraScript=`
    window.top.events=[]
    window.top.recognitionClicks=[]
@@ -126,10 +126,10 @@ describe('南网平台识别填充',()=>{
   await prepare(`<div class="field"><label>发票类型</label><div><label><input name="t" type="radio" checked>${paper}</label><label><input name="t" type="radio">${digital}</label></div></div>
    ${layout()}<div><label>发票附件</label><input type="file"></div>
    <button id="recognize">识别填充</button><div><label>查验结果截图</label><input type="file"></div>`,true)
-  return page.evaluate(({digital,paper})=>(window as any).__nwDraftHandle({op:'beginRecognition',id:'invoice-fields',data:{
-   invoiceType:digital,choices:{invoice:{发票类型:[paper,digital]}},numberLengths:[20],codeLengths:[10,12],needsCode:false,
+  return page.evaluate(({digital,paper,timing})=>(window as any).__nwDraftHandle({op:'beginRecognition',id:'invoice-fields',data:{
+   timing,invoiceType:digital,choices:{invoice:{发票类型:[paper,digital]}},numberLengths:[20],codeLengths:[10,12],needsCode:false,
    files:{发票附件:[new File(['test'],'原件.pdf')],查验结果截图:[new File(['test'],'截图.png')]}
-  }}),{digital,paper})
+  }}),{digital,paper,timing})
  }
  const call=(op:string,token:string)=>page.evaluate(({op,token,number})=>(window as any).__nwDraftHandle({op,id:'invoice-fields',data:{token,number,code:''}}),{op,token,number:fields.发票号码})
  it('确定时缺少规格型号，不再重试，立即取消并恢复发票列表',async()=>{
@@ -155,12 +155,14 @@ describe('南网平台识别填充',()=>{
   await page.clock.pauseAt(new Date(now+1000))
  }
  const clicks=()=>page.evaluate(()=>(window as any).recognitionClicks as number[])
- it('每次等 10 秒，首次加九次重试，第 100 秒才取消',async()=>{
-  const token=await begin(true)
+ it.each([
+  {seconds:40,count:3},{seconds:2,count:0},{seconds:5,count:11},{seconds:10,count:9,legacy:true}
+ ])('每次等 $seconds 秒，重试 $count 次，确认按单张发票的设置计时',async({seconds,count,legacy})=>{
+  const token=await begin(true,true,legacy?undefined:{intervalSeconds:seconds,retryCount:count})
   await pauseRecognitionClock()
   const start=await page.evaluate(()=>Date.now())
-  for(let i=0;i<10;i++){
-   const ms=10000
+  for(let i=0;i<=count;i++){
+   const ms=seconds*1000
    let done=false
    const pending=call('recognizeInvoice',token).then(result=>{done=true;return result})
    await expect.poll(clicks).toHaveLength(i+1)
@@ -169,16 +171,16 @@ describe('南网平台识别填充',()=>{
    await page.clock.fastForward(1)
    expect(await pending).toEqual({status:'timeout'})
   }
-  expect((await clicks()).map(t=>t-start)).toEqual([0,10000,20000,30000,40000,50000,60000,70000,80000,90000])
-  expect(await page.evaluate(()=>Date.now())-start).toBe(100000)
+  expect((await clicks()).map(t=>t-start)).toEqual(Array.from({length:count+1},(_,i)=>i*seconds*1000))
+  expect(await page.evaluate(()=>Date.now())-start).toBe((count+1)*seconds*1000)
   await expect(call('recognizeInvoice',token)).rejects.toThrow('次数上限')
-  expect(await clicks()).toHaveLength(10)
+  expect(await clicks()).toHaveLength(count+1)
   await page.clock.resume()
   expect(await call('cancelRecognition',token)).toBe(true)
   await expect(call('recognizeInvoice',token)).rejects.toThrow('窗口已切换')
  },30000)
- it('首次 10 秒内填好时立即返回，不重复点击',async()=>{
-  const token=await begin(true)
+ it('首次等待期间提前填好时立即返回，不重复点击',async()=>{
+  const token=await begin(true,true,{intervalSeconds:40,retryCount:3})
   await pauseRecognitionClock()
   const pending=call('recognizeInvoice',token)
   await expect.poll(clicks).toHaveLength(1)

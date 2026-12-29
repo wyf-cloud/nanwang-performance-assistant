@@ -1,3 +1,4 @@
+import {recognitionTiming} from './recognition-timing'
 import {explainFailure} from './error-guide'
 import {prepareDraftJobs} from './jobs'
 import type Excel from 'exceljs'
@@ -164,8 +165,8 @@ export async function audit(root:Root,c:Config,onProgress=(s:string)=>{},selecti
  const o=blank()
  const contractOnly=selection==='contract-only',platform=contractOnly?undefined:selection
  if(contractOnly)o.contractOnly=true
- if(platform)o.platform=platform
  try{
+  if(platform)o.platform={...platform,timing:recognitionTiming(platform.timing)}
   c=normalizeConfig(c);o.config=configKey(c);onProgress('读取总表并检查数据类型、重复记录和字典选项值')
   const original=await bookBytes(root),previous=await readPreflightMarks(root)
   if(platform&&[platform.invoiceType,...Object.values(platform.typesByPath||{})].some(type=>!c.dictionaries.invoiceTypes.includes(type)))throw Error('请在资料工作台选择当前资料库支持的发票类型，再重新预检。')

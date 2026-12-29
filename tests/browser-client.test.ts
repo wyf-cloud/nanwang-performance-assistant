@@ -22,6 +22,19 @@ describe('本机浏览器通信',()=>{
   expect(transport).toHaveBeenCalledTimes(2)
   expect(vi.getTimerCount()).toBe(0)
  })
+ it('识别间隔大于两分钟时，等待连接器返回而不提前中断',async()=>{
+  vi.useFakeTimers()
+  const transport=vi.fn().mockResolvedValueOnce(Response.json({opened:true,currentPageId:'p',pages:[]}))
+   .mockImplementationOnce((_url,init)=>new Promise((resolve,reject)=>{
+    init.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})
+    setTimeout(()=>resolve(Response.json({data:{status:'timeout'}})),181000)
+   }))
+  vi.stubGlobal('fetch',transport)
+  const pending=expect(sendPlatformMessage('p','recognizeInvoice',{timing:{intervalSeconds:180,retryCount:1}})).resolves.toEqual({data:{status:'timeout'}})
+  await vi.advanceTimersByTimeAsync(181000)
+  await pending
+  expect(transport).toHaveBeenCalledTimes(2)
+ })
  it('读取浏览器状态并打开专用浏览器',async()=>{
   const fetchMock=vi.fn()
    .mockResolvedValueOnce(new Response(JSON.stringify({opened:false,currentPageId:'',pages:[]})))
