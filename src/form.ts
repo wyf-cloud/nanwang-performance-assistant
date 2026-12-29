@@ -1039,12 +1039,87 @@ async function waitForCommandReady(expectedId:string,expectedPage:Info['page']):
  const detail=last?.readiness?.loadingMarkers?.length?`，仍有加载标志 ${last.readiness.loadingMarkers.join('、')}`:''
  throw Error(`当前页面尚未具备下一步操作条件，已等待${Math.ceil(COMMAND_READY_TIMEOUT_MS/1000)}秒${detail}，请稍后重试`)
 }
+type RecognitionSession={win:ParentNode,href:string,token:string,needsCode:boolean,numberLengths:number[],codeLengths:number[],retryModel:boolean}
+let recognition:RecognitionSession|undefined
+function currentRecognition(token:string){
+ const session=recognition
+ if(!session||session.token!==token||session.href!==location.href||!pageVisible(session.win))
+  throw Error('新增发票窗口已切换。请核对当前发票，关闭窗口后从合同列表重新连接。')
+ return session
+}
+// Read displayed fields only. The platform, not the local workbook, fills them.
+function recognizedTicket(session:RecognitionSession){
+ const values:Values={}
+ for(const name of pairedFields){
+  if(name==='发票代码'&&!session.needsCode)continue
+  const inputs=pairedControls(session.win,name)
+  if(!inputs.length)return
+  const value=(one(inputs,name) as HTMLInputElement).value?.trim()
+  if(!value)return
+  values[name]=value
+ }
+ const number=values['发票号码'],code=values['发票代码']||''
+ if(!/^\d+$/.test(number)||!session.numberLengths.includes(number.length))return
+ if(session.needsCode&&(!/^\d+$/.test(code)||!session.codeLengths.includes(code.length)))return
+ return {number,code}
+}
+async function recognizeOnce(token:string,lengths:number[]){
+ const session=currentRecognition(token),{win}=session
+ const before=feedbackSnapshot(),timeout=Error('识别超时')
+ if(!buttons(win,'识别填充').length&&!all(win,'button,.el-button,[role=button]').some(el=>/识别中|识别填充/.test(txt(el))))throw Error('新增发票窗口中未找到“识别填充”，请检查发票类型和附件是否上传成功。')
+ let loading=false,failed=false,clicked=false
+ const started=Date.now()
+ try{
+  const ticket=await wait(()=>{
+   currentRecognition(token)
+   if(!clicked){
+    const button=buttons(win,'识别填充')
+    if(!button.length)return
+    one(button,'识别填充').click()
+    clicked=true
+   }
+   const fresh=[...feedbackSnapshot()].filter(([el,text])=>before.get(el)!==text).map(([,text])=>text)
+   if(fresh.some(t=>/识别失败|无法识别|未识别到|识别异常/.test(t)))failed=true
+   if(all(win,pageLoadingSelector).length||!buttons(win,'识别填充').length){loading=true;return}
+   const ticket=recognizedTicket(session)
+   if(!ticket||failed)return
+   // On a model error the header is already populated. Give the platform
+   // time to refresh the line items instead of immediately resubmitting it.
+   if(session.retryModel&&!loading&&!fresh.some(t=>/识别成功|填充成功/.test(t))&&Date.now()-started<10000)return
+   return ticket
+  },'等待南网识别填充',10000,200,()=>timeout)
+  if(invoiceRow(ticket.number,ticket.code,lengths)){
+   await closeInvoice(win,'取消');recognition=undefined
+   return {status:'existing',...ticket}
+  }
+  return {status:'ready',...ticket}
+ }catch(error){
+  if(error===timeout)return {status:'timeout'}
+  throw error
+ }
+}
+async function confirmRecognized(d:any){
+ const session=currentRecognition(d.token),ticket=recognizedTicket(session)
+ if(!ticket||ticket.number!==d.number||ticket.code!==d.code||invoiceRow(ticket.number,ticket.code,d.choices?.lengths))
+  throw Error('票号或发票列表已变化，已停止确认。请核对原票与平台已有记录。')
+ try{
+  await closeInvoice(session.win,'确定',{...ticket,lengths:d.choices?.lengths})
+  recognition=undefined
+  return 'saved'
+ }catch(error){
+  if(error instanceof Error&&/^发票保存未完成：发票物资明细[-—－]?规格型号不能为空/.test(error.message.replace(/\s/g,''))){
+   currentRecognition(d.token).retryModel=true
+   return 'missing-model'
+  }
+  throw error
+ }
+}
 async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspectInvoice'){
   if(state.page!=='edit')throw Error('请在业绩编辑页检查发票弹窗')
   const win=await dialog('发票类型')
   return {version:(window as any).__nwDraftVersion,fields:pairedFields.map(name=>fieldFailure(win,name,'inspect',pairedControls(win,name),Error()).fieldDiagnostic)}
  }
- if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return state}
+ if(op==='choices')return collect(d,state);if(op==='info'){if(state.page==='list'){const labels=new Set(document.body.innerText.split('\n').map(t=>t.trim()));const matches=(d.categories||[]).filter((c:string)=>labels.has(c));state.category=matches.length===1?matches[0]:''}return {...state,platformRecognition:true}}
  // Every business command gets its own readiness gate. This covers the short interval
  // between a stable navigation sample and the following command.
  const expectedPage:Info['page']=(op==='lookup'||op==='open')?'list':'edit'
@@ -1062,6 +1137,27 @@ async function handle(m:any){let state=info();const {op,data:d}=m;if(op==='inspe
  case 'readContract':await stableContract(d.fields);await values(document,d.fields,true,d.choices?.contract,d.optional);await attachments(document,d.names,true);return true
  case 'save':{if(dialogs().length)throw Error('请先关闭弹窗');const success=()=>all(document,noticeSelector).filter(e=>/保存成功|操作成功/.test(e.innerText));await wait(()=>!success().length,'上次保存提示尚未消失',6000);const before=feedbackSnapshot();click(document,'保存');await wait(()=>{saveFeedbackFailure(before,'合同保存');return success().length>0},'未收到保存成功反馈',20000);return true}
  case 'findInvoice':await waitInvoiceList('等待发票列表稳定');return !!invoiceRow(d.number,d.code,d.choices?.lengths)
+ case 'beginRecognition':{
+  const win=await openInvoiceDialog(),type=d.invoiceType
+  await values(win,{'发票类型':type},false,d.choices?.invoice)
+  if(pairedControls(win,'发票号码').some(input=>(input as HTMLInputElement).value?.trim()))throw Error('新窗口已有票号，请先核对现有记录。')
+  await attachments(win,d.files)
+  recognition={win,href:commandHref,token:crypto.randomUUID(),needsCode:d.needsCode,numberLengths:d.numberLengths,codeLengths:d.codeLengths,retryModel:false}
+  return recognition.token
+ }
+ case 'recognizeInvoice':return recognizeOnce(d.token,d.choices?.lengths)
+ case 'confirmRecognized':return confirmRecognized(d)
+ case 'cancelRecognition':await closeInvoice(currentRecognition(d.token).win,'取消');recognition=undefined;return true
+ case 'verifyRecognized':{
+  await waitInvoiceList('等待已有发票列表稳定')
+  const row=invoiceRow(d.number,d.code,d.choices?.lengths)
+  if(!row)throw Error('未找到已识别的发票，请核对发票列表和票号。')
+  editAction(row,'发票号码')
+  const win=await dialog('发票类型')
+  await values(win,{'发票类型':d.invoiceType,'发票号码':d.number,...(d.code?{'发票代码':d.code}:{})},true,d.choices?.invoice)
+  await attachments(win,d.names,true)
+  await closeInvoice(win,'取消');return true
+ }
  case 'openInvoice':await openInvoiceDialog();return true
  case 'checkDetailEditor':return checkDetailEditor(m.id,commandHref)
  case 'cancelInvoice':{const win=await dialog('发票类型');await closeInvoice(win,'取消');return true}

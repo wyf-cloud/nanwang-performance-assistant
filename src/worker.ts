@@ -5,7 +5,7 @@ import {workerError} from './directories'
 import {scanProjects} from './project'
 import {applyAIRecognitions,previewAIContractNames} from './ai-import'
 self.onmessage=async({data})=>{const {kind,root,c,result}=data;try{let msg:any
- switch(kind){case 'audit':msg=await audit(root,c,text=>postMessage({text}));await saveAudit(root,msg);break
+ switch(kind){case 'audit':msg=await audit(root,c,text=>postMessage({text}),result?.platform);await saveAudit(root,msg);break
  case 'init':await init(root,c);break
  case 'example':msg=await example(root,c);break
  case 'template':msg='空白业绩总表_'+stamp()+'.xlsx';await write(root,msg,await output(await template(c)));break

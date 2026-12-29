@@ -92,6 +92,64 @@ async function controls(){return page.evaluate(()=>{
  return Object.fromEntries(Array.from(doc.querySelectorAll<HTMLInputElement>('[data-field]'),e=>[e.dataset.field!,e.value]))
 })}
 
+describe('南网平台识别填充',()=>{
+ const digital='数电发票(不含发票代码)',paper='纸质发票/电子发票(含发票代码)'
+ async function begin(fail=false){
+  invoiceExtraScript=`
+   window.top.events=[]
+   const events=window.top.events
+   document.addEventListener('change',e=>{
+    if(e.target.type==='radio')events.push('类型')
+    else if(e.target.type==='file'){
+     events.push(e.target.files[0].name)
+     e.target.parentElement.append(e.target.files[0].name)
+    }
+   })
+   document.querySelector('#recognize').onclick=()=>{
+    events.push('识别')
+    if(${fail})return
+    const values=${JSON.stringify(fields)}
+    document.querySelectorAll('[data-field]').forEach(e=>e.value=values[e.dataset.field])
+    const message=document.createElement('div');message.className='el-message';message.textContent='识别成功';document.body.append(message)
+   }
+   document.querySelector('#confirm-invoice').onclick=()=>{
+    events.push('确定')
+    if(events.filter(x=>x==='确定').length===1){
+     const message=document.createElement('div');message.className='el-message';message.textContent='发票物资明细-规格型号不能为空，请先补充!';document.body.append(message)
+    }else{
+     parent.document.querySelector('tbody').innerHTML='<tr><td>${fields.发票号码}</td><td>编辑</td></tr>'
+     setTimeout(()=>window.frameElement.remove(),10)
+    }
+   }`
+  await prepare(`<div class="field"><label>发票类型</label><div><label><input name="t" type="radio" checked>${paper}</label><label><input name="t" type="radio">${digital}</label></div></div>
+   ${layout()}<div><label>发票附件</label><input type="file"></div>
+   <button id="recognize">识别填充</button><div><label>查验结果截图</label><input type="file"></div>`,true)
+  return page.evaluate(({digital,paper})=>(window as any).__nwDraftHandle({op:'beginRecognition',id:'invoice-fields',data:{
+   invoiceType:digital,choices:{invoice:{发票类型:[paper,digital]}},numberLengths:[20],codeLengths:[10,12],needsCode:false,
+   files:{发票附件:[new File(['test'],'原件.pdf')],查验结果截图:[new File(['test'],'截图.png')]}
+  }}),{digital,paper})
+ }
+ const call=(op:string,token:string)=>page.evaluate(({op,token,number})=>(window as any).__nwDraftHandle({op,id:'invoice-fields',data:{token,number,code:''}}),{op,token,number:fields.发票号码})
+ it('先选类型和上传两份文件，缺规格重试只重新识别，确定后核实列表',async()=>{
+  const token=await begin()
+  expect(await call('recognizeInvoice',token)).toMatchObject({status:'ready',number:fields.发票号码})
+  expectedConfirm=1
+  expect(await call('confirmRecognized',token)).toBe('missing-model')
+  expect(await call('recognizeInvoice',token)).toMatchObject({status:'ready'})
+  expectedConfirm=2
+  expect(await call('confirmRecognized',token)).toBe('saved')
+  expect(await page.evaluate(()=>(window as any).events)).toEqual(['类型','原件.pdf','截图.png','识别','确定','识别','确定'])
+ },30000)
+ it('十秒未填充返回超时，取消后恢复父页面，旧窗口令牌失效',async()=>{
+  const token=await begin(true)
+  const start=Date.now()
+  expect(await call('recognizeInvoice',token)).toEqual({status:'timeout'})
+  expect(Date.now()-start).toBeGreaterThanOrEqual(9900)
+  expect(await call('cancelRecognition',token)).toBe(true)
+  await expect(call('recognizeInvoice',token)).rejects.toThrow('窗口已切换')
+ },30000)
+})
+
 describe('发票分栏字段定位与回读',()=>{
  it('页面品类编码变化不阻断当前申请的草稿操作',async()=>{
   await page.evaluate(()=>{const u=new URL(location.href);u.searchParams.set('materialCategoryCod','CHANGED');history.replaceState({},'',u)})

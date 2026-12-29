@@ -107,7 +107,7 @@ async function lastLibrary(){
 async function checkSettings(id:string,c:Config){
  if(!id||configKey(await db.read('config:'+id)||defaults())!==configKey(c))throw Error('资料库规则已变化，请重新打开资料库并预检')
 }
-const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,out.attachments.map(f=>[f.path,f.hash])]))
+const batchKey=(out:Result)=>digest(JSON.stringify([out.hash,out.config,...(out.platform?[out.platform]:[]),out.attachments.map(f=>[f.path,f.hash])]))
 function legacyGuardKey(b:Binding,j:Job,v?:Invoice){
  // Keep duplicate protection even after a library switch or renumbering.
  return 'guard:'+digest(JSON.stringify([b.s.id,b.s.code,j.category,j.name,v?.code,v?.number]))
@@ -138,23 +138,34 @@ async function connect(requestedPageId?:string){
  return {s,pageId}
 }
 const scopeKey=(b:Binding,c:Config)=>digest(JSON.stringify([b.s.id,b.s.code,b.s.category,c.batch,c.supplier]))
-async function eventReport(root:Root,events:EventRow[]){const w=new Excel.Workbook();for(const [name,arr] of [['录入流水',events],['待核实',events.filter(x=>x.state==='暂停待核实')]] as const){const s=grid(w,name,['时间','合同ID','关联编号','进度','说明']);s.getColumn(1).width=26;s.getColumn(5).width=66;arr.forEach(e=>s.addRow([e.time,e.contract,e.item,e.state,e.detail]))}
+async function eventReport(root:Root,events:EventRow[]){const w=new Excel.Workbook();for(const [name,arr] of [['录入流水',events],['待核实',events.filter(x=>['暂停待核实','识别失败已跳过','合同待补录'].includes(x.state))]] as const){const s=grid(w,name,['时间','合同ID','关联编号','进度','说明']);s.getColumn(1).width=26;s.getColumn(5).width=66;arr.forEach(e=>s.addRow([e.time,e.contract,e.item,e.state,e.detail]))}
  const id=stamp();await write(root,reports+'/录入报告/录入结果_'+id+'.xlsx',await output(w));await write(root,logs+'/平台录入日志/录入_'+id+'.log','\ufeff'+events.map(x=>[x.time,x.contract,x.item,x.state,x.detail].join(' | ')).join('\r\n'))}
 async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=>boolean,onEvent:(e:EventRow)=>void,library:string,verifyOnly:boolean,onProgress?:ProgressSink,runId?:string){
  const choices=mappedChoices(c,b.s.category),key=scopeKey(b,c),batch=batchKey(out);let current=b.pageId;const rows:EventRow[]=[]
- const port:Port={progress:onProgress,async previouslySeen(j,v){
+ const fingerprints=new Map(out.attachments.map(a=>[a.path,a.hash]))
+ const ticketKey=(j:Job,v:Invoice)=>'recognized:'+digest(JSON.stringify([library,key,j.name,contractKey(j.fields),v.fields,Object.values(v.files).flat().map(path=>[path,fingerprints.get(path)])]))
+ const port:Port={progress:onProgress,
+  async knownTicket(j,v){return db.read(ticketKey(j,v))},
+  async rememberTicket(j,v,ticket){await db.keep(ticketKey(j,v),ticket);await db.keep(guardKey(b,j,{...v,...ticket}),true)},
+  async previouslySeen(j,v){
   const id=guardKey(b,j,v)
   return !!await db.read(id)||(!v&&!!await db.read(legacyGuardKey(b,j)))
   },guard(){if(paused())throw new DraftPauseError()},async record(job,item,state,detail=''){
   const row={library,key,time:now(),contract:job.ht,item,state,detail,jobId:job.yj,runId};rows.push(row);await db.events.add(row);onEvent(row)
   if(['保存结果待核实','发票保存待核实','合同已保存','已有合同已核对','已有发票已核对','发票已添加'].includes(state)){
    const invoice=item===job.ht?undefined:job.invoices.find(v=>v.id===item)
-   await db.keep(guardKey(b,job,invoice),true)
+   if(!invoice?.platform)await db.keep(guardKey(b,job,invoice),true)
   }
   if(state==='核对平台列表')await db.settings.delete('done:'+key+job.yj)
   if(state==='已完成')await db.keep('done:'+key+job.yj,batch)
   },async files(group){const result:Record<string,File[]>={};for(const [k,paths] of Object.entries(group)){result[k]=[];for(const p of paths){const f=await file(root,p);const expected=out.attachments.find(x=>x.path===p)?.hash;if(expected&&await hash(f)!==expected)throw Error('附件已改变（'+k+'）：'+p);result[k].push(f)}}return result},
-  async call(op,data={}){port.guard();return send(current,op,{...data,choices},b.s)},
+  async call(op,data={}){
+   port.guard()
+   if(op==='beginRecognition'){
+    const rules=c.dictionaries,type=data.invoiceType
+    data={...data,needsCode:rules.invoiceCodePresence[type]==='必填',numberLengths:rules.invoiceNumberLengths[type],codeLengths:rules.invoiceCodeLengths}
+   }
+   return send(current,op,{...data,choices},b.s)},
   async navigate(op,data,next){
     port.guard();const old=current;try{await port.call(op,data)}catch(e:any){if(!/channel closed|port closed|tab was closed|execution context was destroyed|most likely because of a navigation/i.test(e.message))throw e}
     const expected={page:next as Info['page'],id:b.s.id}
@@ -173,6 +184,7 @@ async function run(root:Root,c:Config,out:Result,b:Binding,jobs:Job[],paused:()=
     await onProgress?.({phase:'prepare',detail:'正在复检资料库配置、文件指纹与申报页。'})
     port.guard();await checkSettings(library,c);await recheck(root,c,out);port.guard()
     const live=await connect(b.pageId);if(live.s.id!==b.s.id||live.pageId!==b.pageId)throw Error('当前申请已改变，重新连接后再试')
+    if(out.platform&&!live.s.platformRecognition)throw Error('请安装 1.15.0 或更高版本的连接器，再重新连接申报页使用南网识别。')
     const allJobs=assertDraftQueue(out,b.s.category,jobs);await execute(port,jobs,verifyOnly,allJobs)
    }catch(e){failure=e}
    if(rows.length){

@@ -3,7 +3,7 @@ import {computed} from 'vue'
 import {FolderTree,ChevronRight,MousePointer2,RefreshCw,CheckCheck,ArrowRight} from 'lucide-vue-next'
 import {demo,title,projectDataDir,projectDirs,invoiceDirs,invoiceFolder} from './model'
 import GuideSymbol from './GuideSymbol.vue'
-const props=defineProps<{rootName?:string}>()
+const props=defineProps<{rootName?:string,platform?:boolean}>()
 const tree=computed(()=>[
  {kind:'root',text:(props.rootName||'南网2027年度业绩资料库')+'/'},
  {kind:'sample',text:'├─ '+demo+'/'},
@@ -44,7 +44,7 @@ const tree=computed(()=>[
    <div class="directory-notes">
     <b><CheckCheck/>建好后，检查这三点</b>
     <p><strong>正式资料放在实际项目文件夹中</strong>。每新增一个项目，重复第一、二步。样例目录和 .txt 说明文件会被跳过。</p>
-    <p><strong>附件用 PDF、JPG、JPEG 或 PNG 格式</strong>。系统按项目和购买方匹配合同。若有多份合同匹配，请核对发票归属。</p>
+    <p><strong>附件用 PDF、JPG、JPEG 或 PNG 格式</strong>。<template v-if="platform">南网识别按目录配对。每份合同请使用独立项目，避免发票归属混淆。</template><template v-else>系统按项目和购买方匹配合同。若有多份合同匹配，请核对发票归属。</template></p>
     <p><strong>所有项目共用根目录的正式总表</strong>。样例表仅供参考，根目录的 02—04 由程序保存结果、日志和总表备份。</p>
    </div>
    </div>
@@ -70,7 +70,7 @@ const tree=computed(()=>[
     </li>
     <li>
      <h3><span>第三步</span>直接放入合同原件</h3>
-     <p>打开刚改名的项目，把合同原件直接放进 <strong>{{projectDirs[0]}}/</strong>。多份合同放在同一层，保留各自的文件名。无需新建 HT 子目录，旧版目录仍可读取。</p>
+     <p>打开刚改名的项目，把合同原件直接放进 <strong>{{projectDirs[0]}}/</strong>。<template v-if="platform">同一合同的多份原件放在同一层，不同合同请分项目存放。</template><template v-else>多份合同放在同一层，保留各自的文件名。</template>无需新建 HT 子目录，旧版目录仍可读取。</p>
      <figure class="diagram" aria-label="合同附件文件夹内可直接放多份合同">
       <span class="item"><GuideSymbol kind="folder"/>{{projectDirs[0]}}</span>
       <ChevronRight/>
@@ -91,7 +91,11 @@ const tree=computed(()=>[
       </div>
      </figure>
     </li>
-    <li>
+    <li v-if="platform">
+     <h3><span>第五步</span>核对合同路径，开始整表预检</h3>
+     <p>确认总表“合同信息”的销售合同附件路径与项目一致，保存并关闭总表。发票按目录读取，发票信息和物资明细留空即可。回到工作台点击“开始整表预检”。</p>
+    </li>
+    <li v-else>
      <h3><span>第五步</span>回到工作台，同步附件路径</h3>
      <p>保存并关闭总表，在下方“项目扫描与 AI 识别”中点击<strong>“同步总表附件路径”</strong>。系统会扫描全部项目，无需勾选。写入前自动备份，同步后请查看更新数量和“待核对”提示。</p>
      <figure class="diagram" aria-label="同步全部项目的附件路径至正式总表">

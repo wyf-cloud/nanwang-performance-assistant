@@ -4,7 +4,7 @@ import {explainFailure} from './error-guide'
 export type ProgressPhase = 'prepare' | 'lookup-contract' | 'open-contract' | 'fill-contract' | 'save-contract' | 'verify-contract' | 'lookup-invoice' | 'fill-invoice' | 'save-invoice' | 'verify-invoice' | 'save-draft' | 'return-list' | 'contract-complete' | 'export-report' | 'completed'
 export type ProgressStatus = 'running' | 'pausing' | 'paused' | 'attention' | 'interrupted' | 'completed'
 export type ItemStatus = 'queued' | 'running' | 'completed' | 'paused' | 'attention'
-export type ProgressUpdate = {phase?:ProgressPhase,jobId?:string,invoiceId?:string,contractVerified?:boolean,invoiceVerified?:boolean,outcome?:'paused'|'attention',detail?:string,report?:'writing'|'ready'|'failed'}
+export type ProgressUpdate = {phase?:ProgressPhase,jobId?:string,invoiceId?:string,contractVerified?:boolean,invoiceVerified?:boolean,invoiceSkipped?:boolean,outcome?:'paused'|'attention',detail?:string,report?:'writing'|'ready'|'failed'}
 export type ProgressSink = (update:ProgressUpdate)=>void|Promise<void>
 export class DraftPauseError extends Error { constructor(){super('已暂停，请核对页面后回到合同列表继续');this.name='DraftPauseError'} }
 export interface ProgressInvoice {id:string,numberTail:string,status:ItemStatus}
@@ -45,11 +45,11 @@ export function applyProgress(previous:DraftProgress,update:ProgressUpdate,time=
  if(update.jobId!==undefined){p.currentJobId=update.jobId;p.currentInvoiceId=update.invoiceId||''}
  const j=p.jobs.find(j=>j.id===p.currentJobId),v=j?.invoices.find(v=>v.id===p.currentInvoiceId)
  if(j){
-  if(j.status!=='completed')j.status='running'
+  if(j.status!=='completed'&&j.status!=='attention')j.status='running'
   if(update.phase==='open-contract')j.lookupDone=true
   if(update.contractVerified)j.contractVerified=true
-  if(v){if(v.status!=='completed')v.status='running';if(update.invoiceVerified)v.status='completed'}
-  if(update.phase==='contract-complete')j.status='completed'
+  if(v){if(v.status!=='completed')v.status='running';if(update.invoiceVerified)v.status='completed';if(update.invoiceSkipped)v.status='attention'}
+  if(update.phase==='contract-complete')j.status=j.invoices.some(i=>i.status==='attention')?'attention':'completed'
  }
  if(update.outcome){p.status=update.outcome;p.endedAt=time;if(j&&j.status!=='completed')j.status=update.outcome;if(v&&v.status!=='completed')v.status=update.outcome}
  return p
@@ -58,6 +58,8 @@ export function requestProgressPause(previous:DraftProgress,time=Date.now()):Dra
  return {...previous,status:'pausing',updatedAt:time}
 }
 export function finishProgress(previous:DraftProgress,time=Date.now()):DraftProgress {
+ const skipped=previous.jobs.flatMap(j=>j.invoices).filter(v=>v.status==='attention').length
+ if(skipped&&previous.report==='ready')return applyProgress(previous,{outcome:'attention',detail:'有 '+skipped+' 张发票识别失败已跳过。请查看录入报告“待核实”页，核对原件并补录。'},time)
  if(previous.jobs.some(j=>j.status!=='completed')||previous.report!=='ready')return applyProgress(previous,{outcome:'attention',detail:'队列或录入报告尚未完成，请查看任务记录。'},time)
  return {...previous,status:'completed',phase:'completed',detail:'本次队列已处理完成，录入报告已导出。',updatedAt:time,phaseStartedAt:time,endedAt:time}
 }

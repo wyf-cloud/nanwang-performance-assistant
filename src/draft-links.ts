@@ -1,10 +1,11 @@
 import {defaults, dirs, fields, invoiceDirs, tabs, type Data, type Issue, type Result, type Row} from './model'
 import {createFileMatcher, fileKeys} from './relations'
 import {noteLengthError} from './note-limit'
+import {platformGroups} from './platform-invoices'
 import {Decimal} from 'decimal.js'
 
 type Files = Record<string,string[]>
-type LinkedInvoice = {v:Data, files:Files, related:Data[]}
+type LinkedInvoice = {platform?:boolean,v:Data, files:Files, related:Data[]}
 type LinkedContract = {h:Data, j:Data, files:Files, tag:Map<string,Data>, invoices:LinkedInvoice[]}
 
 // Optional category/tag columns are appended after these fixed fields.
@@ -99,12 +100,24 @@ export function resolveDraftLinks(o:Result){
     '核对发票信息 C 列与发票物资明细 A 列，保留前导零，确保至少有一条对应明细。')
   invoiceFiles.set(row,attachments(row,context,row.needsProof?[1,2,3]:[1,2]))
  }
+ const groups=o.platform?platformGroups(contracts,o.attachments,row=>match(0,row.d).files,
+  (row,path,why,fix)=>problem(row,0,'contractFile',{ht:row.d.ht,name:row.d.name,yj:'YJ'+row.d.ht.slice(2),path},why,fix,'E5001')):undefined
+ let sequence=0
  for(const {d:j} of applications){
   const head=heads.get(j.ht)!
   const h=head.d,context={ht:h.ht,yj:j.yj,name:h.name||'未填写合同名称'}
   const files=attachments(head,context,[0])
   const tag=new Map((byJob.get(j.yj)||[]).map(t=>[t.d.mx,t.d]))
   const linked:LinkedInvoice[]=[],rows=byContract.get(h.ht)||[]
+  if(o.platform){
+   for(const group of groups?.get(head)||[]){
+    const invoiceType=o.platform.typesByPath?.[group.invoice[0]]||o.platform.invoiceType
+    const v={fp:'FP'+String(++sequence).padStart(6,'0'),invoiceType}
+    linked.push({platform:true,v,related:[],files:{'发票附件':group.invoice,'查验结果截图':group.screen,...(group.proof.length?{'销售方名称不一致证明材料':group.proof}:{})}})
+   }
+   batch.push({h,j,files,tag,invoices:linked})
+   continue
+  }
   for(const row of rows){
    const v=row.d,info={...context,fp:v.fp,number:v.number||'未填写'}
    const detail=byInvoice.get(v.fp)||[],related=detail.filter(m=>tag.has(m.d.mx)).map(m=>m.d)
